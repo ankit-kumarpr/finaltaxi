@@ -3,17 +3,10 @@
 import Image from "next/image";
 import { motion } from "framer-motion";
 import { useReducedMotionSafe } from "@/lib/useReducedMotionSafe";
-import { Car, Clock, IndianRupee, ShieldCheck, Star } from "lucide-react";
+import { Star } from "lucide-react";
 import { BookingForm } from "@/components/booking/BookingForm";
 
 const HERO_TAXI = "/images/hero-yellow-taxi.jpg";
-
-const features = [
-  { icon: ShieldCheck, title: "Verified Drivers", subtitle: "100% Safety" },
-  { icon: IndianRupee, title: "Fixed Fare", subtitle: "No Hidden Charges" },
-  { icon: Clock, title: "24/7 Support", subtitle: "Always Available" },
-  { icon: Car, title: "Clean & Comfy", subtitle: "Well Maintained" },
-];
 
 const ratingBadges = [
   {
@@ -82,19 +75,6 @@ export function HeroSection() {
           <p className="mt-5 max-w-xl rounded-xl bg-[#f4f7fb]/85 px-3 py-2 text-base font-medium text-[#1e3a5f] backdrop-blur-[2px] md:text-lg md:leading-7">
             Safe, reliable & comfortable journeys for local, outstation and airport travel — all over India.
           </p>
-
-          <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {features.map((item) => (
-              <div
-                key={item.title}
-                className="rounded-xl border border-border bg-white/95 p-3 shadow-sm backdrop-blur-sm transition hover:border-blue/40"
-              >
-                <item.icon className="h-5 w-5 text-orange" />
-                <p className="mt-2 text-sm font-semibold text-text-main">{item.title}</p>
-                <p className="text-[11px] text-text-secondary">{item.subtitle}</p>
-              </div>
-            ))}
-          </div>
 
           <div className="mt-8 flex w-full max-w-xl flex-nowrap items-center justify-between gap-1.5 rounded-full bg-white px-2.5 py-2.5 shadow-[0_8px_24px_rgba(15,39,68,0.12)] sm:gap-4 sm:px-5 sm:py-3.5">
             {ratingBadges.map((badge) => (
