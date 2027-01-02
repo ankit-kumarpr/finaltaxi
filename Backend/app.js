@@ -90,6 +90,7 @@ app.use("/api/v1/blogs", require("./routes/blog.public.routes"));
 app.use("/api/v1/packages", require("./routes/package.public.routes"));
 app.use("/api/v1/car-categories", require("./routes/carCategory.public.routes"));
 app.use("/api/v1/sitemap", require("./routes/sitemap.public.routes"));
+app.use("/api/callerdesk", require("./callerdesk/routes/callerdesk.routes"));
 
 app.get("/api/v1/health", (req, res) => {
     res.status(200).json({

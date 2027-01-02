@@ -6,18 +6,34 @@ import {
   otherChargeItemsPayload,
   sumOtherChargeItems,
 } from '../../utils/otherCharges'
+import ChargeInclusionField from './ChargeInclusionField'
+import { billableCharge, resolveInclusion } from '../../utils/chargeInclusion'
 
-export function sumExtras(toll, parking, other) {
+export function sumExtras(toll, parking, other, tollInclusion, parkingInclusion) {
   const n = (v) => {
     const x = Number(v)
     return Number.isFinite(x) ? x : 0
   }
-  return Math.round((n(toll) + n(parking) + n(other)) * 100) / 100
+  return (
+    Math.round(
+      (billableCharge(tollInclusion, toll) +
+        billableCharge(parkingInclusion, parking) +
+        n(other)) *
+        100
+    ) / 100
+  )
 }
 
 /** Driver total fare = driver fare + toll + parking + other */
-export function driverSettlementTotal(base, toll = 0, parking = 0, other = 0) {
-  const extras = sumExtras(toll, parking, other)
+export function driverSettlementTotal(
+  base,
+  toll = 0,
+  parking = 0,
+  other = 0,
+  tollInclusion,
+  parkingInclusion
+) {
+  const extras = sumExtras(toll, parking, other, tollInclusion, parkingInclusion)
   const b = Number(base)
   const baseN = Number.isFinite(b) ? b : 0
   return Math.round((baseN + extras) * 100) / 100
@@ -29,7 +45,9 @@ export function driverSettlementTotalFromRow(row) {
     row.booking?.driverFare ?? row.driverFare ?? row.driverBaseFare,
     row.tollCharges,
     row.parkingCharges,
-    row.otherCharges
+    row.otherCharges,
+    row.tollInclusion,
+    row.parkingInclusion
   )
 }
 
@@ -40,6 +58,8 @@ export function completeFareParts({
   discount = 0,
   tollCharges = 0,
   parkingCharges = 0,
+  tollInclusion,
+  parkingInclusion,
   otherCharges = 0,
 } = {}) {
   return calcQuotationTotals({
@@ -48,6 +68,8 @@ export function completeFareParts({
     discount: Number(discount) || 0,
     tollCharges,
     parkingCharges,
+    tollInclusion,
+    parkingInclusion,
     otherCharges,
   })
 }
@@ -66,13 +88,23 @@ export function completeFareFromRow(row, extras = {}) {
     discount: quote.discount ?? row.discount ?? 0,
     tollCharges: extras.tollCharges ?? row.tollCharges,
     parkingCharges: extras.parkingCharges ?? row.parkingCharges,
+    tollInclusion: extras.tollInclusion ?? row.tollInclusion,
+    parkingInclusion: extras.parkingInclusion ?? row.parkingInclusion,
     otherCharges: extras.otherCharges ?? row.otherCharges,
   }).grandTotal
 }
 
 /** Pending = max(0, fare + extras − advance); empty fare and no extras → empty */
-export function calcDriverPending(fare, advance, toll = 0, parking = 0, other = 0) {
-  const extras = sumExtras(toll, parking, other)
+export function calcDriverPending(
+  fare,
+  advance,
+  toll = 0,
+  parking = 0,
+  other = 0,
+  tollInclusion,
+  parkingInclusion
+) {
+  const extras = sumExtras(toll, parking, other, tollInclusion, parkingInclusion)
   const hasFare = fare !== '' && fare != null && fare !== undefined
   const f = hasFare ? Number(fare) : NaN
   if (!hasFare && extras <= 0) return ''
@@ -95,15 +127,23 @@ export function driverFareBodyFromForm(form = {}) {
         ? null
         : Number(form.driverAdvancePaid)
   }
-  if (form.tollCharges !== undefined) {
+  if (form.tollInclusion !== undefined || form.tollCharges !== undefined) {
+    body.tollInclusion = resolveInclusion(form.tollInclusion, form.tollCharges)
     body.tollCharges =
-      form.tollCharges === '' || form.tollCharges == null ? null : Number(form.tollCharges)
+      body.tollInclusion === 'INCLUSIVE'
+        ? 0
+        : form.tollCharges === '' || form.tollCharges == null
+          ? 0
+          : Number(form.tollCharges)
   }
-  if (form.parkingCharges !== undefined) {
+  if (form.parkingInclusion !== undefined || form.parkingCharges !== undefined) {
+    body.parkingInclusion = resolveInclusion(form.parkingInclusion, form.parkingCharges)
     body.parkingCharges =
-      form.parkingCharges === '' || form.parkingCharges == null
-        ? null
-        : Number(form.parkingCharges)
+      body.parkingInclusion === 'INCLUSIVE'
+        ? 0
+        : form.parkingCharges === '' || form.parkingCharges == null
+          ? 0
+          : Number(form.parkingCharges)
   }
   if (form.otherChargeItems !== undefined) {
     const items = otherChargeItemsPayload(form.otherChargeItems)
@@ -184,6 +224,8 @@ export default function DriverFareFields({
   driverAdvancePaid = '',
   tollCharges = '',
   parkingCharges = '',
+  tollInclusion = '',
+  parkingInclusion = '',
   otherCharges = '',
   otherChargeItems = null,
   totalFare = null,
@@ -204,13 +246,21 @@ export default function DriverFareFields({
   const otherTotal = Array.isArray(otherChargeItems)
     ? sumOtherChargeItems(otherChargeItems)
     : otherCharges
-  const extras = sumExtras(tollCharges, parkingCharges, otherTotal)
+  const extras = sumExtras(
+    tollCharges,
+    parkingCharges,
+    otherTotal,
+    tollInclusion,
+    parkingInclusion
+  )
   const pending = calcDriverPending(
     driverFare,
     driverAdvancePaid,
     tollCharges,
     parkingCharges,
-    otherTotal
+    otherTotal,
+    tollInclusion,
+    parkingInclusion
   )
   const completeParts =
     tripPrice != null && tripPrice !== ''
@@ -220,6 +270,8 @@ export default function DriverFareFields({
           discount,
           tollCharges,
           parkingCharges,
+          tollInclusion,
+          parkingInclusion,
           otherCharges: otherTotal,
         })
       : null
@@ -236,7 +288,9 @@ export default function DriverFareFields({
     driverFare,
     tollCharges,
     parkingCharges,
-    otherTotal
+    otherTotal,
+    tollInclusion,
+    parkingInclusion
   )
   const showDriverTotal =
     extras > 0 || (driverFare !== '' && driverFare != null && Number.isFinite(fareN))
@@ -282,17 +336,25 @@ export default function DriverFareFields({
       {showExtras ? (
         <div className="space-y-2">
           <div className="grid grid-cols-2 gap-2">
-            <MiniMoney
+            <ChargeInclusionField
+              compact
               label="Toll"
-              value={tollCharges}
+              inclusion={tollInclusion}
+              amount={tollCharges}
               disabled={disabled}
-              onChange={(v) => onChange?.({ tollCharges: v })}
+              onChange={({ inclusion, amount }) =>
+                onChange?.({ tollInclusion: inclusion, tollCharges: amount })
+              }
             />
-            <MiniMoney
+            <ChargeInclusionField
+              compact
               label="Parking"
-              value={parkingCharges}
+              inclusion={parkingInclusion}
+              amount={parkingCharges}
               disabled={disabled}
-              onChange={(v) => onChange?.({ parkingCharges: v })}
+              onChange={({ inclusion, amount }) =>
+                onChange?.({ parkingInclusion: inclusion, parkingCharges: amount })
+              }
             />
           </div>
           <OtherChargesEditor

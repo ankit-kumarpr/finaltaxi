@@ -25,6 +25,7 @@ import ConfirmationDialog from '../../components/ui/ConfirmationDialog'
 import Modal from '../../components/ui/Modal'
 import FormField from '../../components/ui/FormField'
 import BookingRowDetailsModal from '../../components/ui/BookingRowDetailsModal'
+import TableLocations from '../../components/ui/TableLocations'
 import { BookingRefHint, StoppagesHint, TripExtrasHint } from '../../components/ui/TripExtras'
 import DriverFareFields, {
   driverFareBodyFromForm,
@@ -36,6 +37,7 @@ import DriverFareFields, {
   resolveBookingTotalFare,
 } from '../../components/ui/DriverFareFields'
 import { hydrateOtherChargeItems } from '../../utils/otherCharges'
+import { resolveInclusion } from '../../utils/chargeInclusion'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { useListQuery } from '../../hooks/useListQuery'
@@ -45,6 +47,7 @@ import {
   convertLead,
   getLeadStats,
   changeLeadStatus,
+  createFollowUp,
   assignFleet,
   completeTrip,
   createInvoice,
@@ -59,10 +62,11 @@ import { listTripTypes } from '../../api/tripTypes'
 import { listVendors } from '../../api/vendors'
 import { listDrivers } from '../../api/drivers'
 import { listVehicles } from '../../api/vehicles'
-import { formatCurrency, formatDate, formatTravelRange } from '../../utils/format'
+import { formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 const ASSIGNED_STATUS_CSV = 'ASSIGNED,TRIP_STARTED'
-const QUOTATION_STATUS_CSV = 'QUOTATION_SENT,QUOTATION_ACCEPTED'
+const QUOTATION_STATUS_CSV = 'QUOTATION_SENT,QUOTATION_ACCEPTED,UNASSIGNED'
 const OTHER_VENDOR = '__other__'
 
 function listViewLabel(view) {
@@ -149,12 +153,44 @@ const STATUS_LABEL = Object.fromEntries(LEAD_STATUSES.map((s) => [s.value, s.lab
 
 const MANUAL_STATUS_VALUES = new Set(['NEW', 'FOLLOW_UP', 'LOST', 'CANCELLED'])
 
+const FOLLOW_UP_TYPES = [
+  { value: 'PHONE_CALL', label: 'Phone call' },
+  { value: 'WHATSAPP', label: 'WhatsApp' },
+  { value: 'SMS', label: 'SMS' },
+  { value: 'EMAIL', label: 'Email' },
+  { value: 'MEETING', label: 'Meeting' },
+  { value: 'OTHER', label: 'Other' },
+]
+
+const CUSTOMER_RESPONSES = [
+  { value: '', label: '—' },
+  { value: 'INTERESTED', label: 'Interested' },
+  { value: 'NOT_INTERESTED', label: 'Not interested' },
+  { value: 'NEED_TIME', label: 'Need time' },
+  { value: 'ASKED_FOR_QUOTATION', label: 'Asked for quotation' },
+  { value: 'PRICE_DISCUSSION', label: 'Price discussion' },
+  { value: 'CALL_BACK_LATER', label: 'Call back later' },
+]
+
+function emptyFollowUpForm() {
+  const d = new Date()
+  d.setDate(d.getDate() + 1)
+  return {
+    followUpDate: d.toISOString().slice(0, 10),
+    followUpTime: '10:00 AM',
+    followUpType: 'PHONE_CALL',
+    purpose: '',
+    discussionNotes: '',
+    customerResponse: '',
+  }
+}
+
 function SummaryCard({ label, value, active, onClick, accent }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className={`card p-3 text-left transition-shadow hover:shadow-sm border ${
+      className={`card p-3 text-left cursor-pointer transition-shadow hover:shadow-sm border ${
         active ? 'border-primary ring-1 ring-primary/20' : 'border-border'
       }`}
     >
@@ -192,7 +228,8 @@ export default function LeadsList() {
       'travelDateTo',
       'mobile',
       'leadId',
-      'paymentStatus',
+      'leadKind',
+      'followUpDue',
     ],
   })
 
@@ -211,6 +248,9 @@ export default function LeadsList() {
   const [statusTarget, setStatusTarget] = useState(null)
   const [statusForm, setStatusForm] = useState({ status: '', reason: '', notes: '' })
   const [statusSaving, setStatusSaving] = useState(false)
+  const [followUpTarget, setFollowUpTarget] = useState(null)
+  const [fuForm, setFuForm] = useState(emptyFollowUpForm)
+  const [fuSaving, setFuSaving] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [assignTarget, setAssignTarget] = useState(null)
   const [detailsTarget, setDetailsTarget] = useState(null)
@@ -230,20 +270,23 @@ export default function LeadsList() {
     driverAdvancePaid: '',
     tollCharges: '',
     parkingCharges: '',
+    tollInclusion: 'INCLUSIVE',
+    parkingInclusion: 'INCLUSIVE',
     otherCharges: '',
     otherChargeItems: [],
     notifyEmail: true,
     notifyWhatsApp: true,
     notifySms: true,
+    changeReason: '',
   })
 
-  const canConvert = can('leads.convert') || can('customers.create')
-  const canChangeStatus = can('leads.status') || can('leads.edit')
+  const canConvert = can('leads.convert')
+  const canChangeStatus = can('leads.status')
   const canCancelBooking = can('leads.bookings_cancel')
-  const canAssign = can('leads.bookings_confirm') || can('leads.edit') || can('leads.view')
-  const canCompleteTrip =
-    can('leads.bookings_complete') || can('leads.bookings_confirm') || can('leads.edit')
-  const canCreateInvoice = can('invoices.create') || can('leads.edit')
+  const canAssign = can('leads.assign')
+  const canCompleteTrip = can('leads.bookings_complete')
+  const canCreateInvoice = can('invoices.create')
+  const canFollowups = can('leads.followups')
   const listView = filters.view || ''
 
   const buildFilterParams = useCallback(() => {
@@ -251,9 +294,10 @@ export default function LeadsList() {
     if (search) params.search = search
     if (listView === 'quotation') {
       const st = String(filters.status || '').toUpperCase()
-      params.status = ['QUOTATION_SENT', 'QUOTATION_ACCEPTED'].includes(st)
+      params.status = ['QUOTATION_SENT', 'QUOTATION_ACCEPTED', 'UNASSIGNED'].includes(st)
         ? st
         : QUOTATION_STATUS_CSV
+      if (filters.leadKind) params.leadKind = filters.leadKind
     } else if (listView === 'unassigned') {
       params.status = 'UNASSIGNED'
     } else if (listView === 'assigned') {
@@ -262,7 +306,8 @@ export default function LeadsList() {
     } else if (listView === 'completed') {
       params.status = 'COMPLETED'
     } else if (filters.status) {
-      params.status = filters.status
+      const st = String(filters.status).toUpperCase()
+      params.status = st === 'ASSIGNED' || st === 'TRIP_STARTED' ? ASSIGNED_STATUS_CSV : filters.status
     }
     if (filters.leadSource) params.leadSource = filters.leadSource
     if (filters.tripType) params.tripType = filters.tripType
@@ -270,7 +315,7 @@ export default function LeadsList() {
     if (filters.travelDateTo) params.travelDateTo = filters.travelDateTo
     if (filters.mobile) params.mobile = filters.mobile
     if (filters.leadId) params.leadId = filters.leadId
-    if (filters.paymentStatus) params.paymentStatus = filters.paymentStatus
+    if (filters.followUpDue) params.followUpDue = filters.followUpDue
     return params
   }, [
     search,
@@ -282,7 +327,8 @@ export default function LeadsList() {
     filters.travelDateTo,
     filters.mobile,
     filters.leadId,
-    filters.paymentStatus,
+    filters.leadKind,
+    filters.followUpDue,
   ])
 
   const handleExport = async (kind) => {
@@ -325,9 +371,10 @@ export default function LeadsList() {
       if (search) params.search = search
       if (listView === 'quotation') {
         const st = String(filters.status || '').toUpperCase()
-        params.status = ['QUOTATION_SENT', 'QUOTATION_ACCEPTED'].includes(st)
+        params.status = ['QUOTATION_SENT', 'QUOTATION_ACCEPTED', 'UNASSIGNED'].includes(st)
           ? st
           : QUOTATION_STATUS_CSV
+        if (filters.leadKind) params.leadKind = filters.leadKind
       } else if (listView === 'unassigned') {
         params.status = 'UNASSIGNED'
       } else if (listView === 'assigned') {
@@ -336,7 +383,8 @@ export default function LeadsList() {
       } else if (listView === 'completed') {
         params.status = 'COMPLETED'
       } else if (filters.status) {
-        params.status = filters.status
+        const st = String(filters.status).toUpperCase()
+        params.status = st === 'ASSIGNED' || st === 'TRIP_STARTED' ? ASSIGNED_STATUS_CSV : filters.status
       }
       if (filters.leadSource) params.leadSource = filters.leadSource
       if (filters.tripType) params.tripType = filters.tripType
@@ -344,7 +392,7 @@ export default function LeadsList() {
       if (filters.travelDateTo) params.travelDateTo = filters.travelDateTo
       if (filters.mobile) params.mobile = filters.mobile
       if (filters.leadId) params.leadId = filters.leadId
-      if (filters.paymentStatus) params.paymentStatus = filters.paymentStatus
+      if (filters.followUpDue) params.followUpDue = filters.followUpDue
 
       const json = await listLeads(params, { signal: ac.signal })
       if (ac.signal.aborted) return
@@ -379,7 +427,8 @@ export default function LeadsList() {
     filters.travelDateTo,
     filters.mobile,
     filters.leadId,
-    filters.paymentStatus,
+    filters.leadKind,
+    filters.followUpDue,
     setPage,
     addToast,
   ])
@@ -397,17 +446,14 @@ export default function LeadsList() {
 
   const statusOptions = useMemo(() => {
     if (listView === 'assigned') {
-      return [
-        { value: 'All', label: 'All assigned' },
-        { value: 'ASSIGNED', label: 'Assigned' },
-        { value: 'TRIP_STARTED', label: 'Assigned (legacy)' },
-      ]
+      return [{ value: 'All', label: 'All assigned' }]
     }
     if (listView === 'quotation') {
       return [
-        { value: 'All', label: 'All quotation' },
+        { value: 'All', label: 'All inquiry' },
         { value: 'QUOTATION_SENT', label: 'Quotation sent' },
         { value: 'QUOTATION_ACCEPTED', label: 'Quotation accepted' },
+        { value: 'UNASSIGNED', label: 'Confirmed / paid' },
       ]
     }
     if (listView === 'unassigned') {
@@ -418,7 +464,10 @@ export default function LeadsList() {
     }
     return [
       { value: 'All', label: 'All statuses' },
-      ...LEAD_STATUSES.map((s) => ({ value: s.value, label: s.label })),
+      ...LEAD_STATUSES.filter((s) => s.value !== 'TRIP_STARTED').map((s) => ({
+        value: s.value,
+        label: s.label,
+      })),
     ]
   }, [listView])
 
@@ -455,11 +504,14 @@ export default function LeadsList() {
       driverAdvancePaid: moneyToInput(row.booking?.driverAdvancePaid),
       tollCharges: moneyToInput(row.tollCharges),
       parkingCharges: moneyToInput(row.parkingCharges),
+      tollInclusion: resolveInclusion(row.tollInclusion, row.tollCharges),
+      parkingInclusion: resolveInclusion(row.parkingInclusion, row.parkingCharges),
       otherCharges: moneyToInput(row.otherCharges),
       otherChargeItems: hydrateOtherChargeItems(row.otherChargeItems, row.otherCharges),
       notifyEmail: true,
       notifyWhatsApp: true,
       notifySms: true,
+      changeReason: '',
     })
     try {
       const [v, d, veh] = await Promise.all([
@@ -477,10 +529,17 @@ export default function LeadsList() {
     }
   }
 
+  const isFleetReassign = Boolean(assignTarget?.booking?.driver)
+  const changeReason = String(assignForm.changeReason || '').trim()
+
   const submitAssign = () => {
     if (!assignTarget) return
     if (!assignForm.vendor || !assignForm.driver || !assignForm.vehicle) {
       addToast('Vendor, driver and vehicle required', 'warning')
+      return
+    }
+    if (isFleetReassign && changeReason.length < 3) {
+      addToast('Enter a reason to change fleet after assignment', 'warning')
       return
     }
     const totalFare = resolveBookingTotalFare(assignTarget)
@@ -491,12 +550,13 @@ export default function LeadsList() {
           vendor: assignForm.vendor === OTHER_VENDOR ? 'other' : assignForm.vendor,
           driver: assignForm.driver,
           vehicle: assignForm.vehicle,
+          changeReason: isFleetReassign ? changeReason : undefined,
           ...driverFareBodyFromForm(assignForm),
           notifyEmail: assignForm.notifyEmail,
           notifyWhatsApp: assignForm.notifyWhatsApp,
           notifySms: assignForm.notifySms,
         })
-        addToast('Fleet assigned', 'success')
+        addToast(isFleetReassign ? 'Fleet changed' : 'Fleet assigned', 'success')
         setAssignTarget(null)
         load()
         loadStats()
@@ -590,16 +650,42 @@ export default function LeadsList() {
     { value: 'All', label: 'All trip types' },
     ...tripTypes.map((t) => ({ value: t._id, label: t.name })),
   ]
-  const paymentStatusOptions = [
-    { value: 'All', label: 'All payments' },
-    { value: 'UNPAID', label: 'Unpaid' },
-    { value: 'PARTIALLY_PAID', label: 'Partially paid' },
-    { value: 'PAID', label: 'Paid' },
-  ]
-
   const openStatusModal = (row, nextStatus) => {
     setStatusTarget(row)
     setStatusForm({ status: nextStatus, reason: '', notes: '' })
+  }
+
+  const openFollowUpModal = (row) => {
+    if (!canFollowups) {
+      addToast('You do not have permission to set follow-ups', 'error')
+      return
+    }
+    setFollowUpTarget(row)
+    setFuForm(emptyFollowUpForm())
+  }
+
+  const submitFollowUp = async () => {
+    if (!followUpTarget?.code) return
+    if (!fuForm.followUpDate) {
+      addToast('Follow-up date is required', 'error')
+      return
+    }
+    setFuSaving(true)
+    try {
+      await createFollowUp(followUpTarget.code, { ...fuForm })
+      addToast(
+        ['NEW', 'QUOTATION_SENT', 'QUOTATION_ACCEPTED'].includes(followUpTarget.status)
+          ? 'Follow-up added · status Follow Up'
+          : 'Follow-up added',
+        'success'
+      )
+      setFollowUpTarget(null)
+      load()
+    } catch (err) {
+      addToast(err.message || 'Could not save follow-up', 'error')
+    } finally {
+      setFuSaving(false)
+    }
   }
 
   const submitStatusChange = async () => {
@@ -669,14 +755,16 @@ export default function LeadsList() {
           key: 'todayFollowUps',
           label: "Today's Follow-ups",
           value: stats.todayFollowUps ?? 0,
-          filter: null,
+          filter: 'TODAY_FOLLOW_UP',
+          followUpDue: 'today',
           accent: 'text-info',
         },
         {
           key: 'overdueFollowUps',
           label: 'Overdue',
           value: stats.overdueFollowUps ?? 0,
-          filter: null,
+          filter: 'OVERDUE',
+          followUpDue: 'overdue',
           accent: 'text-danger',
         },
       ]
@@ -748,38 +836,55 @@ export default function LeadsList() {
               value={c.value}
               accent={c.accent}
               active={
-                c.filter != null &&
-                (c.filter === 'UNASSIGNED'
-                  ? listView === 'unassigned'
-                  : c.filter === 'ASSIGNED' ||
-                      c.filter === 'COMPLETED'
-                    ? listView === 'assigned' &&
-                      (filters.status === c.filter ||
-                        (!filters.status && c.filter === 'ASSIGNED'))
-                    : !listView && filters.status === c.filter)
+                c.followUpDue
+                  ? !listView && filters.followUpDue === c.followUpDue
+                  : c.filter != null &&
+                    (c.filter === 'UNASSIGNED'
+                      ? listView === 'unassigned'
+                      : c.filter === 'ASSIGNED'
+                        ? listView === 'assigned' && !filters.status
+                        : c.filter === 'COMPLETED'
+                          ? listView === 'completed'
+                          : !listView && !filters.followUpDue && filters.status === c.filter)
               }
               onClick={() => {
-                if (c.filter == null) return
+                if (c.filter == null && !c.followUpDue) return
+                if (c.followUpDue) {
+                  setFilters({
+                    view: '',
+                    status: '',
+                    followUpDue:
+                      filters.followUpDue === c.followUpDue && !listView ? '' : c.followUpDue,
+                  })
+                  return
+                }
                 if (c.filter === 'UNASSIGNED') {
-                  setListView(listView === 'unassigned' ? 'All' : 'unassigned')
+                  setFilters({
+                    view: listView === 'unassigned' ? '' : 'unassigned',
+                    status: '',
+                    followUpDue: '',
+                  })
                   return
                 }
                 if (c.filter === 'ASSIGNED') {
                   setFilters({
                     view: listView === 'assigned' && !filters.status ? '' : 'assigned',
                     status: '',
+                    followUpDue: '',
                   })
                   return
                 }
                 if (c.filter === 'COMPLETED') {
                   setFilters({
-                    view: 'assigned',
-                    status: listView === 'assigned' && filters.status === 'COMPLETED' ? '' : 'COMPLETED',
+                    view: listView === 'completed' ? '' : 'completed',
+                    status: '',
+                    followUpDue: '',
                   })
                   return
                 }
                 setFilters({
                   view: '',
+                  followUpDue: '',
                   status: filters.status === c.filter && !listView ? '' : c.filter,
                 })
               }}
@@ -831,7 +936,7 @@ export default function LeadsList() {
 
         {listView === 'quotation' ? (
           <p className="text-[12px] text-text-secondary">
-            Leads with quotation sent or accepted — create booking from here.
+            Inquiry and Confirm leads — paid and partially paid stay here. Use Type to filter.
           </p>
         ) : null}
         {listView === 'unassigned' ? (
@@ -859,11 +964,15 @@ export default function LeadsList() {
                     ? 'UNASSIGNED'
                     : listView === 'completed'
                       ? 'COMPLETED'
-                      : filters.status || 'All'
+                      : filters.status === 'TRIP_STARTED'
+                        ? 'ASSIGNED'
+                        : filters.status || 'All'
                 }
                 onChange={(v) => setFilter('status', v === 'All' ? '' : v)}
                 options={statusOptions}
-                disabled={listView === 'unassigned' || listView === 'completed'}
+                disabled={
+                  listView === 'unassigned' || listView === 'assigned' || listView === 'completed'
+                }
               />
               <FilterDropdown
                 value={filters.leadSource || 'All'}
@@ -875,11 +984,17 @@ export default function LeadsList() {
                 onChange={(v) => setFilter('tripType', v === 'All' ? '' : v)}
                 options={tripTypeOptions}
               />
-              <FilterDropdown
-                value={filters.paymentStatus || 'All'}
-                onChange={(v) => setFilter('paymentStatus', v === 'All' ? '' : v)}
-                options={paymentStatusOptions}
-              />
+              {listView === 'quotation' ? (
+                <FilterDropdown
+                  value={filters.leadKind || 'All'}
+                  onChange={(v) => setFilter('leadKind', v === 'All' ? '' : v)}
+                  options={[
+                    { value: 'All', label: 'All types' },
+                    { value: 'INQUIRY', label: 'Inquiry' },
+                    { value: 'CONFIRM', label: 'Confirm' },
+                  ]}
+                />
+              ) : null}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 gap-3">
               <FormField label="Lead ID">
@@ -1012,7 +1127,8 @@ export default function LeadsList() {
                   }).map((s) => ({
                     key: `st-${s.value}`,
                     label: `Mark ${s.label}`,
-                    onClick: () => openStatusModal(r, s.value),
+                    onClick: () =>
+                      s.value === 'FOLLOW_UP' ? openFollowUpModal(r) : openStatusModal(r, s.value),
                   }))
 
                   return (
@@ -1052,26 +1168,27 @@ export default function LeadsList() {
                       </td>
                       <td className="px-2 py-2 text-[11px] font-medium whitespace-nowrap">{r.phone}</td>
                       <td className="px-2 py-2 text-[11px] whitespace-nowrap">
-                        <p title={formatTravelRange(r.travelDate, r.travelEndDate)}>
-                          {formatTravelRange(r.travelDate, r.travelEndDate)}
-                        </p>
-                        {r.travelTime ? (
-                          <p className="text-[10px] text-text-secondary">{r.travelTime}</p>
-                        ) : null}
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.travelTime}
+                        />
                         <TripExtrasHint lead={r} />
                       </td>
-                      <td
-                        className="px-1.5 py-2 text-[11px] truncate"
-                        title={r.pickupLocation || ''}
-                      >
-                        {r.pickupLocation || '—'}
+                      <td className="px-1.5 py-2 text-[11px] min-w-0 cursor-pointer">
+                        <TableLocations
+                          pickup={r.pickupLocation}
+                          drop={r.dropLocation}
+                          layout="pickup"
+                        />
                         <StoppagesHint items={r.stoppages} />
                       </td>
-                      <td
-                        className="px-1.5 py-2 text-[11px] truncate"
-                        title={r.dropLocation || ''}
-                      >
-                        {r.dropLocation || '—'}
+                      <td className="px-1.5 py-2 text-[11px] min-w-0 cursor-pointer">
+                        <TableLocations
+                          pickup={r.pickupLocation}
+                          drop={r.dropLocation}
+                          layout="drop"
+                        />
                       </td>
                       <td className="px-1.5 py-2 text-[11px] truncate" title={r.zone?.name || ''}>
                         {r.zone?.name || '—'}
@@ -1199,10 +1316,11 @@ export default function LeadsList() {
                                 icon: CalendarClock,
                                 tone: 'primary',
                                 hidden:
+                                  !canFollowups ||
                                   listView === 'unassigned' ||
                                   listView === 'assigned' ||
                                   listView === 'completed',
-                                onClick: () => navigate(`/leads/${r.code}?tab=followups`),
+                                onClick: () => openFollowUpModal(r),
                               },
                               {
                                 key: 'edit',
@@ -1322,6 +1440,99 @@ export default function LeadsList() {
       </Modal>
 
       <Modal
+        open={Boolean(followUpTarget)}
+        onClose={() => !fuSaving && setFollowUpTarget(null)}
+        title="Set follow-up"
+        size="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={fuSaving}
+              onClick={() => setFollowUpTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={fuSaving || !fuForm.followUpDate}
+              onClick={submitFollowUp}
+            >
+              {fuSaving ? 'Saving…' : 'Save follow-up'}
+            </button>
+          </>
+        }
+      >
+        <p className="text-[13px] text-text-secondary mb-3">
+          Lead{' '}
+          <span className="font-medium text-text">
+            {followUpTarget?.uniqueId || followUpTarget?.name}
+          </span>
+          . Set date, time, and type, then save. Lead status will change to Follow Up.
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <FormField label="Date" required>
+            <input
+              type="date"
+              className="form-input"
+              value={fuForm.followUpDate}
+              onChange={(e) => setFuForm((f) => ({ ...f, followUpDate: e.target.value }))}
+            />
+          </FormField>
+          <FormField label="Time">
+            <input
+              className="form-input"
+              placeholder="10:00 AM"
+              value={fuForm.followUpTime}
+              onChange={(e) => setFuForm((f) => ({ ...f, followUpTime: e.target.value }))}
+            />
+          </FormField>
+          <FormField label="Type" required>
+            <select
+              className="form-input"
+              value={fuForm.followUpType}
+              onChange={(e) => setFuForm((f) => ({ ...f, followUpType: e.target.value }))}
+            >
+              {FOLLOW_UP_TYPES.map((t) => (
+                <option key={t.value} value={t.value}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+          </FormField>
+          <FormField label="Customer response">
+            <select
+              className="form-input"
+              value={fuForm.customerResponse}
+              onChange={(e) => setFuForm((f) => ({ ...f, customerResponse: e.target.value }))}
+            >
+              {CUSTOMER_RESPONSES.map((r) => (
+                <option key={r.value || 'x'} value={r.value}>
+                  {r.label}
+                </option>
+              ))}
+            </select>
+          </FormField>
+        </div>
+        <FormField label="Purpose">
+          <input
+            className="form-input"
+            value={fuForm.purpose}
+            onChange={(e) => setFuForm((f) => ({ ...f, purpose: e.target.value }))}
+          />
+        </FormField>
+        <FormField label="Notes">
+          <textarea
+            className="form-input min-h-[80px]"
+            value={fuForm.discussionNotes}
+            onChange={(e) => setFuForm((f) => ({ ...f, discussionNotes: e.target.value }))}
+          />
+        </FormField>
+      </Modal>
+
+      <Modal
         open={Boolean(convertTarget)}
         onClose={() => !converting && setConvertTarget(null)}
         title="Convert to Customer"
@@ -1417,7 +1628,7 @@ export default function LeadsList() {
       <Modal
         open={Boolean(assignTarget)}
         onClose={() => !assignBusy && setAssignTarget(null)}
-        title={`Assign fleet — ${assignTarget?.uniqueId || assignTarget?.name || ''}`}
+        title={`${isFleetReassign ? 'Change fleet' : 'Assign fleet'} — ${assignTarget?.uniqueId || assignTarget?.name || ''}`}
         size="lg"
         footer={
           <>
@@ -1436,11 +1647,12 @@ export default function LeadsList() {
                 assignBusy ||
                 !assignForm.vendor ||
                 !assignForm.driver ||
-                !assignForm.vehicle
+                !assignForm.vehicle ||
+                (isFleetReassign && changeReason.length < 3)
               }
               onClick={submitAssign}
             >
-              {assignBusy ? 'Saving…' : 'Assign & notify'}
+              {assignBusy ? 'Saving…' : isFleetReassign ? 'Change & notify' : 'Assign & notify'}
             </button>
           </>
         }
@@ -1449,9 +1661,17 @@ export default function LeadsList() {
           <p className="text-[12px] text-text-secondary">
             {assignTarget?.name}
             {assignTarget?.phone ? ` · ${assignTarget.phone}` : ''}
-            {assignTarget?.travelDate
-              ? ` · ${formatTravelRange(assignTarget.travelDate, assignTarget.travelEndDate)}`
-              : ''}
+            {assignTarget?.travelDate ? (
+              <>
+                {' · '}
+                <BookingDateTime
+                  date={assignTarget.travelDate}
+                  endDate={assignTarget.travelEndDate}
+                  time={assignTarget.travelTime}
+                  className="align-middle"
+                />
+              </>
+            ) : null}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <FormField label="Vendor" required>
@@ -1528,6 +1748,22 @@ export default function LeadsList() {
               </select>
             </FormField>
           </div>
+          {isFleetReassign ? (
+            <FormField
+              label="Reason for change"
+              required
+              helper="Mandatory when changing fleet after assignment"
+            >
+              <input
+                className="form-input"
+                value={assignForm.changeReason}
+                onChange={(e) =>
+                  setAssignForm((f) => ({ ...f, changeReason: e.target.value }))
+                }
+                placeholder="e.g. Driver unavailable / vehicle breakdown"
+              />
+            </FormField>
+          ) : null}
           <DriverFareFields
             tripPrice={assignTarget?.acceptedQuotation?.baseFare ?? assignTarget?.tripPrice}
             gstPercent={assignTarget?.acceptedQuotation?.gstPercent ?? assignTarget?.gstPercent}
@@ -1537,6 +1773,8 @@ export default function LeadsList() {
             driverAdvancePaid={assignForm.driverAdvancePaid}
             tollCharges={assignForm.tollCharges}
             parkingCharges={assignForm.parkingCharges}
+            tollInclusion={assignForm.tollInclusion}
+            parkingInclusion={assignForm.parkingInclusion}
             otherCharges={assignForm.otherCharges}
             otherChargeItems={assignForm.otherChargeItems}
             disabled={assignBusy}

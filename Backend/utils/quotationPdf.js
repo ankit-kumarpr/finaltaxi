@@ -5,6 +5,10 @@ const https = require("https");
 const http = require("http");
 const { formatInr } = require("./leadWorkflow");
 const { pickOtherChargeItems } = require("./otherCharges");
+const { billableCharge, chargeDocumentLabel } = require("./chargeInclusion");
+const { getLeadPaymentSnapshot, formatPaymentRecords } = require("./leadPaymentSnapshot");
+const { resolveVehicleTypeName } = require("./vehicleTypeName");
+const Lead = require("../models/Lead");
 const {
     formatTravelDate,
     formatTravelDateRange,
@@ -269,7 +273,7 @@ const buildQuotationPdf = async (quotation, company) => {
         ],
         ["Travel Type", q.travelType || "—"],
         ["Total Days", String(q.totalDays || 1)],
-        ["Vehicle Type", q.vehicleType || "—"],
+        ["Vehicle Type", (await resolveVehicleTypeName(q.vehicleType)) || "—"],
         ...tripExtraRows(trip),
         [
             "Fare",
@@ -279,10 +283,11 @@ const buildQuotationPdf = async (quotation, company) => {
         ],
     ];
     if (Number(q.discount) > 0) rows.push(["Discount", formatInr(q.discount)]);
-    if (Number(q.tollCharges) > 0) rows.push(["Toll Charges", formatInr(q.tollCharges)]);
-    if (Number(q.parkingCharges) > 0) {
-        rows.push(["Parking Charges", formatInr(q.parkingCharges)]);
-    }
+    rows.push(["Toll Charges", chargeDocumentLabel(q.tollInclusion, q.tollCharges, formatInr)]);
+    rows.push([
+        "Parking Charges",
+        chargeDocumentLabel(q.parkingInclusion, q.parkingCharges, formatInr),
+    ]);
     const otherItems = pickOtherChargeItems(q);
     if (otherItems.length) {
         otherItems.forEach((row) => {
@@ -294,11 +299,21 @@ const buildQuotationPdf = async (quotation, company) => {
         rows.push(["Other Charges", formatInr(q.otherCharges)]);
     }
     const breakdownSum =
-        (Number(q.tollCharges) || 0) +
-        (Number(q.parkingCharges) || 0) +
+        billableCharge(q.tollInclusion, q.tollCharges) +
+        billableCharge(q.parkingInclusion, q.parkingCharges) +
         (Number(q.otherCharges) || 0);
     if (Number(q.additionalCharges) > 0 && breakdownSum <= 0) {
         rows.push(["Additional Charges", formatInr(q.additionalCharges)]);
+    }
+    const leadForPay = q.lead
+        ? await Lead.findById(q.lead._id || q.lead).select("status booking paymentConfig").lean()
+        : null;
+    const payment = await getLeadPaymentSnapshot(leadForPay);
+    if (payment) {
+        rows.push(["Amount Paid", formatInr(payment.amountPaid)]);
+        rows.push(["Pending", formatInr(payment.amountPending)]);
+        const txn = formatPaymentRecords(payment.records);
+        if (txn) rows.push(["Transaction", txn]);
     }
     rows.push([
         "Special Note",

@@ -15,7 +15,8 @@ import {
   updateDriverPayoutEntry,
 } from '../../api/accounts'
 import { PAYMENT_METHOD_OPTIONS } from '../../api/payments'
-import { formatCurrency, formatTravelRange } from '../../utils/format'
+import { formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 const TYPE_OPTIONS = [
   { value: 'FULL', label: 'Full' },
@@ -64,9 +65,8 @@ function suggestAmount(pending, type) {
 }
 
 export default function DriverPayout() {
-  const { user, isSuperAdmin } = useAuth()
-  const isAdmin =
-    Boolean(isSuperAdmin) || String(user?.role || '').toUpperCase() === 'ADMIN'
+  const { user, isSuperAdmin, can } = useAuth()
+  const isAdmin = Boolean(isSuperAdmin) || can('accounts.lock')
   const { addToast } = useToast()
   const [searchParams] = useSearchParams()
 
@@ -318,9 +318,11 @@ export default function DriverPayout() {
             <Link to="/accounts/driver-payments" className="btn btn-secondary">
               Driver payments list
             </Link>
+            {can('leads.payments') ? (
             <Link to="/accounts/add-payment" className="btn btn-primary">
               + Add payment
             </Link>
+            ) : null}
             <Link to="/accounts/payment-details" className="btn btn-secondary">
               Payment details
             </Link>
@@ -394,7 +396,11 @@ export default function DriverPayout() {
                         <p className="text-[10px] text-text-secondary">{r.phone}</p>
                       </td>
                       <td className="px-3 py-2 text-[12px] whitespace-nowrap">
-                        {formatTravelRange(r.travelDate, r.travelEndDate)}
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.pickupTime || r.travelTime}
+                        />
                       </td>
                       <td className="px-3 py-2 text-[12px]">{r.booking?.driver?.name || '—'}</td>
                       <td className="px-3 py-2 text-[12px]">

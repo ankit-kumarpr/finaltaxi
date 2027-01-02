@@ -41,21 +41,26 @@ const getLeadCompany = async (leadRef) => {
     const c = zone.companyDetails || {};
     const b = zone.bankDetails || {};
     const zoneName = String(zone.name || "").trim();
+    // Documents print the zone display name; the CRM dropdown uses zone.name.
     const displayName = String(c.name || "").trim() || zoneName;
     const quotationHeader = zone.quotationHeader?.url ? zone.quotationHeader : null;
     const useCompany = hasAny(c, COMPANY_FIELDS) || Boolean(zone.logo?.url);
     const useBank = hasAny(b, BANK_FIELDS);
     if (!useCompany && !useBank) {
-        if (!zoneName && !quotationHeader) return base;
+        if (!displayName && !quotationHeader) return base;
         return {
             ...base,
-            name: zoneName || base.name || "",
-            fromZone: Boolean(zoneName),
+            name: displayName || base.name || "",
+            fromZone: Boolean(displayName),
             ...(quotationHeader ? { quotationHeader } : {}),
         };
     }
 
     const out = { ...base };
+    if (displayName) {
+        out.name = displayName;
+        out.fromZone = true;
+    }
 
     if (useCompany) {
         out.fromZone = true;

@@ -17,12 +17,61 @@ const { changeLeadStatus, logLeadActivity } = require("../utils/leadWorkflow");
 const { notifyAdmins } = require("../services/notification.service");
 const { releaseFleetIfIdle } = require("../utils/fleetAvailability");
 const { assertTravelNotTooSoon } = require("../utils/travelTimePolicy");
-const { computePaymentPlan, round2 } = require("../utils/paymentPlan");
+const {
+    computePaymentPlan,
+    round2,
+    resolveCustomerTypeByPhone,
+    assertCreateLeadPaymentMode,
+} = require("../utils/paymentPlan");
 const PaymentRecord = require("../models/PaymentRecord");
 const { PAID_TO, PAYMENT_METHODS } = require("../models/PaymentRecord");
 const { postFromPayment } = require("../services/ledger.service");
 const Zone = require("../models/Zone");
 const { getZoneIdsForEmployee, canViewAllLeads } = require("../utils/zoneAccess");
+const { userHasPermission } = require("../utils/resolvePermissions");
+
+const actorHas = (req, keys) => {
+    if (req.user?.isSuperAdmin) return true;
+    return userHasPermission(req.user?.permissions, keys);
+};
+
+const scopedLeadStatuses = (req) => {
+    if (actorHas(req, "leads.view")) return null;
+    const allowed = new Set();
+    if (actorHas(req, "leads.inquiry")) {
+        allowed.add("QUOTATION_SENT");
+        allowed.add("QUOTATION_ACCEPTED");
+        allowed.add("UNASSIGNED");
+    }
+    if (actorHas(req, "leads.unassigned")) allowed.add("UNASSIGNED");
+    if (actorHas(req, "leads.assigned")) {
+        allowed.add("ASSIGNED");
+        allowed.add("TRIP_STARTED");
+    }
+    if (actorHas(req, "leads.completed")) allowed.add("COMPLETED");
+    return [...allowed];
+};
+
+const applyLeadListScope = (req, filter) => {
+    const scoped = scopedLeadStatuses(req);
+    if (!scoped) return { empty: false };
+    if (!scoped.length) return { empty: true };
+    const current = filter.status
+        ? typeof filter.status === "string"
+            ? [filter.status]
+            : filter.status.$in || []
+        : null;
+    const next = current ? current.filter((st) => scoped.includes(st)) : scoped;
+    if (!next.length) return { empty: true };
+    filter.status = next.length === 1 ? next[0] : { $in: next };
+    return { empty: false };
+};
+
+const canOpenLeadDoc = (req, doc) => {
+    if (actorHas(req, ["leads.view", "leads.followups", "leads.quotations"])) return true;
+    const scoped = scopedLeadStatuses(req) || [];
+    return scoped.includes(String(doc?.status || "").toUpperCase());
+};
 const { getLeadCompany } = require("../utils/leadCompany");
 const { logSms, sendBookingCancellationSms } = require("../utils/bookingSms");
 const {
@@ -36,7 +85,23 @@ const {
     applyOtherChargesFromBody,
     pickOtherChargeItems,
 } = require("../utils/otherCharges");
-const { buildLeadListFilter } = require("../utils/buildLeadListFilter");
+const {
+    applyLeadChargeFields,
+    billableCharge,
+    publicChargeFields,
+    resolveInclusion,
+} = require("../utils/chargeInclusion");
+const {
+    buildLeadListFilter,
+    applyFollowUpDueFilter,
+    expandFollowUpStatusFilter,
+    openFollowUpLeadIds,
+} = require("../utils/buildLeadListFilter");
+const {
+    resolveLeadKind,
+    applyLeadKindFilter,
+    deriveListPaymentStatus,
+} = require("../utils/leadKind");
 const {
     MAX_EXPORT_ROWS,
     sendExcel,
@@ -86,6 +151,7 @@ const toPublic = (doc) => {
     const obj = typeof doc.toObject === "function" ? doc.toObject() : { ...doc };
     delete obj.__v;
     delete obj._id;
+    Object.assign(obj, publicChargeFields(obj));
     if (obj.tripType && typeof obj.tripType === "object") {
         obj.tripType = {
             id: String(obj.tripType._id || obj.tripType.id || ""),
@@ -182,6 +248,14 @@ const toPublic = (doc) => {
             revisionNumber: obj.acceptedQuotation.revisionNumber,
             tollCharges: obj.acceptedQuotation.tollCharges ?? null,
             parkingCharges: obj.acceptedQuotation.parkingCharges ?? null,
+            tollInclusion: resolveInclusion(
+                obj.acceptedQuotation.tollInclusion,
+                obj.acceptedQuotation.tollCharges
+            ),
+            parkingInclusion: resolveInclusion(
+                obj.acceptedQuotation.parkingInclusion,
+                obj.acceptedQuotation.parkingCharges
+            ),
             otherCharges: obj.acceptedQuotation.otherCharges ?? null,
             otherChargeItems: pickOtherChargeItems(obj.acceptedQuotation),
         };
@@ -243,6 +317,7 @@ const toPublic = (doc) => {
     obj.nextFollowUp = obj.nextFollowUp || null;
     obj.quotationAmount = obj.quotationAmount ?? null;
     obj.paymentStatus = obj.paymentStatus || null;
+    obj.leadKind = resolveLeadKind(obj);
 
     if (obj.cancelledBy && typeof obj.cancelledBy === "object") {
         obj.cancelledBy = {
@@ -559,6 +634,18 @@ const parseLeadPayload = async (body, { partial = false, existing = null } = {})
         out.remark = String(body.remark || "").trim();
     }
 
+    if (body.leadKind != null && String(body.leadKind).trim()) {
+        const leadKind = String(body.leadKind).trim().toUpperCase();
+        if (!["INQUIRY", "CONFIRM"].includes(leadKind)) {
+            const err = new Error("Lead type must be INQUIRY or CONFIRM");
+            err.status = 400;
+            throw err;
+        }
+        out.leadKind = leadKind;
+    } else if (!partial) {
+        out.leadKind = "INQUIRY";
+    }
+
     // Optional enquiry estimate (prefilled into quotation later)
     if (body.vehicleCategory !== undefined) {
         const raw = body.vehicleCategory;
@@ -626,6 +713,31 @@ const parseLeadPayload = async (body, { partial = false, existing = null } = {})
     parseOptionalMoney("tollCharges", "Toll charges");
     parseOptionalMoney("parkingCharges", "Parking charges");
     parseOptionalMoney("otherCharges", "Other charges");
+    if (
+        body.tollCharges !== undefined ||
+        body.parkingCharges !== undefined ||
+        body.tollInclusion !== undefined ||
+        body.parkingInclusion !== undefined ||
+        !partial
+    ) {
+        applyLeadChargeFields(
+            out,
+            {
+                tollCharges: body.tollCharges !== undefined ? body.tollCharges : out.tollCharges,
+                parkingCharges:
+                    body.parkingCharges !== undefined ? body.parkingCharges : out.parkingCharges,
+                tollInclusion: body.tollInclusion,
+                parkingInclusion: body.parkingInclusion,
+            },
+            existing || {}
+        );
+        if (!partial) {
+            out.tollInclusion = resolveInclusion(out.tollInclusion, out.tollCharges);
+            out.parkingInclusion = resolveInclusion(out.parkingInclusion, out.parkingCharges);
+            if (out.tollInclusion === "INCLUSIVE") out.tollCharges = 0;
+            if (out.parkingInclusion === "INCLUSIVE") out.parkingCharges = 0;
+        }
+    }
     if (body.otherChargeItems !== undefined || body.otherCharges !== undefined) {
         applyOtherChargesFromBody(out, body, { allowNull: true });
     }
@@ -697,7 +809,7 @@ const populateLead = async (doc) => {
         {
             path: "acceptedQuotation",
             select:
-                "uniqueId code status grandTotal baseFare gstPercent gstAmount discount revisionNumber tollCharges parkingCharges otherCharges otherChargeItems",
+                "uniqueId code status grandTotal baseFare gstPercent gstAmount discount revisionNumber tollCharges parkingCharges tollInclusion parkingInclusion otherCharges otherChargeItems",
         },
         {
             path: "booking",
@@ -812,11 +924,42 @@ const checkLeadDuplicates = async (req, res, next) => {
 const createLead = async (req, res, next) => {
     try {
         const payload = await parseLeadPayload(req.body || {}, { partial: false });
+        if (!payload.zone) {
+            return res.status(400).json({ success: false, message: "Zone is required" });
+        }
+        if (!payload.vehicleCategory) {
+            return res.status(400).json({ success: false, message: "Vehicle type is required" });
+        }
+        if (payload.passengers == null) {
+            return res.status(400).json({ success: false, message: "Number of passengers is required" });
+        }
+        if (payload.luggage == null) {
+            return res.status(400).json({ success: false, message: "Number of luggage is required" });
+        }
+        if (!(Number(payload.tripPrice) > 0)) {
+            return res.status(400).json({ success: false, message: "Trip price is required" });
+        }
         await applyStaffZone(req, payload, { isCreate: true });
         await assertTravelNotTooSoon({
             travelDate: payload.travelDate,
             travelTime: payload.travelTime,
         });
+        if (req.body?.paymentConfig && typeof req.body.paymentConfig === "object") {
+            const customerType = await resolveCustomerTypeByPhone(payload.phone);
+            const mode = assertCreateLeadPaymentMode(
+                customerType,
+                req.body.paymentConfig.paymentMode
+            );
+            const initPaidTo = req.body?.initialPayment?.paidTo;
+            if (initPaidTo) {
+                assertCreateLeadPaymentMode(customerType, initPaidTo);
+                if (String(initPaidTo).toUpperCase() !== mode) {
+                    const err = new Error("Payment destination must match Pay to");
+                    err.status = 400;
+                    throw err;
+                }
+            }
+        }
         const duplicates = await findDuplicateLeads({
             name: payload.name,
             phone: payload.phone,
@@ -871,8 +1014,8 @@ const createLead = async (req, res, next) => {
         const tripBase = Number(payload.tripPrice) || 0;
         const gstP = Number(payload.gstPercent) || 0;
         const extras =
-            (Number(payload.tollCharges) || 0) +
-            (Number(payload.parkingCharges) || 0) +
+            billableCharge(payload.tollInclusion, payload.tollCharges) +
+            billableCharge(payload.parkingInclusion, payload.parkingCharges) +
             (Number(payload.otherCharges) || 0);
         const estimatedTotal = round2(
             Number.isFinite(payAmtHint) && payAmtHint > 0
@@ -1006,6 +1149,8 @@ const getLeads = async (req, res, next) => {
             paymentStatus,
             quotationStatus,
             followUpStatus,
+            followUpDue,
+            leadKind,
             sort = "createdAt",
             order = "desc",
             page = 1,
@@ -1026,6 +1171,20 @@ const getLeads = async (req, res, next) => {
             }
             if (parts.length === 1) filter.status = parts[0];
             else if (parts.length > 1) filter.status = { $in: parts };
+        }
+
+        const scoped = applyLeadListScope(req, filter);
+        if (scoped.empty) {
+            return res.status(200).json({
+                success: true,
+                data: [],
+                pagination: {
+                    total: 0,
+                    page: pageNum,
+                    pages: 1,
+                    limit: limitNum,
+                },
+            });
         }
 
         if (leadSource) {
@@ -1141,8 +1300,15 @@ const getLeads = async (req, res, next) => {
                 status: String(followUpStatus).toUpperCase(),
                 isDeleted: false,
             }).distinct("lead");
-            filter._id = { $in: leadIds };
+            if (filter._id?.$in) {
+                const allow = new Set(filter._id.$in.map(String));
+                filter._id = { $in: leadIds.filter((id) => allow.has(String(id))) };
+            } else {
+                filter._id = { $in: leadIds };
+            }
         }
+        await applyFollowUpDueFilter(filter, followUpDue);
+        await expandFollowUpStatusFilter(filter);
         if (paymentStatus) {
             const leadIds = await Booking.find({
                 paymentStatus: String(paymentStatus).toUpperCase(),
@@ -1153,6 +1319,7 @@ const getLeads = async (req, res, next) => {
             const rx = { $regex: escapeRegex(String(vehicleType)), $options: "i" };
             filter.$or = [...(filter.$or || []), { "finalTrip.vehicleType": rx }];
         }
+        applyLeadKindFilter(filter, leadKind);
 
         await applyZoneVisibilityFilter(req, filter);
 
@@ -1297,7 +1464,7 @@ const getLeads = async (req, res, next) => {
                 })
                 .populate(
                     "acceptedQuotation",
-                    "uniqueId grandTotal baseFare gstPercent gstAmount discount status tollCharges parkingCharges otherCharges otherChargeItems"
+                    "uniqueId grandTotal baseFare gstPercent gstAmount discount status tollCharges parkingCharges tollInclusion parkingInclusion otherCharges otherChargeItems"
                 )
                 .skip(skip)
                 .limit(limitNum)
@@ -1339,12 +1506,28 @@ const getLeads = async (req, res, next) => {
                     uniqueId: { $first: "$uniqueId" },
                     tollCharges: { $first: "$tollCharges" },
                     parkingCharges: { $first: "$parkingCharges" },
+                    tollInclusion: { $first: "$tollInclusion" },
+                    parkingInclusion: { $first: "$parkingInclusion" },
                     otherCharges: { $first: "$otherCharges" },
                     otherChargeItems: { $first: "$otherChargeItems" },
                 },
             },
         ]);
         const quoteMap = Object.fromEntries(latestQuotes.map((q) => [String(q._id), q]));
+
+        const paymentRows = leadIds.length
+            ? await PaymentRecord.find({
+                  lead: { $in: leadIds },
+                  isVoid: { $ne: true },
+              })
+                  .select("lead amount")
+                  .lean()
+            : [];
+        const receivedMap = {};
+        for (const p of paymentRows) {
+            const id = String(p.lead);
+            receivedMap[id] = (receivedMap[id] || 0) + (Number(p.amount) || 0);
+        }
 
         const pickCharge = (...vals) => {
             for (const v of vals) {
@@ -1374,6 +1557,16 @@ const getLeads = async (req, res, next) => {
                 aq?.parkingCharges,
                 q?.parkingCharges
             );
+            pub.tollInclusion = resolveInclusion(
+                doc.tollInclusion || aq?.tollInclusion || q?.tollInclusion,
+                pub.tollCharges
+            );
+            pub.parkingInclusion = resolveInclusion(
+                doc.parkingInclusion || aq?.parkingInclusion || q?.parkingInclusion,
+                pub.parkingCharges
+            );
+            if (pub.tollInclusion === "INCLUSIVE") pub.tollCharges = 0;
+            if (pub.parkingInclusion === "INCLUSIVE") pub.parkingCharges = 0;
             pub.otherCharges = pickCharge(doc.otherCharges, aq?.otherCharges, q?.otherCharges);
             pub.otherChargeItems = pickOtherChargeItems(
                 Array.isArray(doc.otherChargeItems) && doc.otherChargeItems.length
@@ -1383,11 +1576,26 @@ const getLeads = async (req, res, next) => {
                 q,
                 pub.otherCharges > 0 ? { otherCharges: pub.otherCharges } : null
             );
-            pub.paymentStatus =
-                doc.booking?.paymentStatus ||
-                (doc.paymentConfig ? "UNPAID" : null);
+            pub.leadKind = resolveLeadKind(doc);
+            pub.paymentStatus = deriveListPaymentStatus(
+                {
+                    ...doc,
+                    quotationAmount: pub.quotationAmount,
+                    acceptedQuotation: aq || doc.acceptedQuotation,
+                },
+                receivedMap[String(doc._id)] || 0
+            );
             pub.paymentMode =
                 doc.booking?.paymentMode || doc.paymentConfig?.paymentMode || null;
+            const paidNow =
+                Number(doc.booking?.totalReceived) || receivedMap[String(doc._id)] || 0;
+            const payTotal =
+                Number(doc.booking?.totalAmount) ||
+                Number(pub.quotationAmount) ||
+                Number(doc.paymentConfig?.totalAmount) ||
+                0;
+            pub.amountPaid = paidNow;
+            pub.amountPending = Math.max(0, Math.round((payTotal - paidNow) * 100) / 100);
             return pub;
         });
 
@@ -1412,6 +1620,12 @@ const getLeadById = async (req, res, next) => {
         const doc = await findLeadByCode(req.params.code);
         if (!doc) {
             return res.status(404).json({ success: false, message: "Lead not found" });
+        }
+        if (!canOpenLeadDoc(req, doc)) {
+            return res.status(403).json({
+                success: false,
+                message: "You do not have permission to view this lead",
+            });
         }
         await assertLeadZoneAccess(req, doc);
         await populateLead(doc);
@@ -1546,18 +1760,18 @@ const changeLeadStatusEndpoint = async (req, res, next) => {
             });
         }
 
-        // Cancel booking is a privileged action — only leads.bookings_cancel (or super admin)
         if (status === "CANCELLED") {
-            const { userHasPermission } = require("../utils/resolvePermissions");
-            const canCancel =
-                req.user?.isSuperAdmin === true ||
-                userHasPermission(req.user?.permissions, "leads.bookings_cancel");
-            if (!canCancel) {
+            if (!actorHas(req, "leads.bookings_cancel")) {
                 return res.status(403).json({
                     success: false,
                     message: "You do not have permission to cancel bookings",
                 });
             }
+        } else if (!actorHas(req, "leads.status")) {
+            return res.status(403).json({
+                success: false,
+                message: "You do not have permission to change lead status",
+            });
         }
 
         await changeLeadStatus(doc, status, {
@@ -1724,7 +1938,7 @@ const getLeadStats = async (req, res, next) => {
             ...(followLeadIds ? { lead: { $in: followLeadIds } } : {}),
         };
 
-        const [todayFollowUps, overdueFollowUps] = await Promise.all([
+        const [todayFollowUps, overdueFollowUps, openFollowLeadIds] = await Promise.all([
             LeadFollowUp.countDocuments({
                 ...followBase,
                 followUpDate: { $gte: todayStart, $lte: todayEnd },
@@ -1733,7 +1947,13 @@ const getLeadStats = async (req, res, next) => {
                 ...followBase,
                 followUpDate: { $lt: todayStart },
             }),
+            openFollowUpLeadIds(),
         ]);
+        const followUpLeadCount = await Lead.countDocuments({
+            ...zoneFilter,
+            $or: [{ status: "FOLLOW_UP" }, { _id: { $in: openFollowLeadIds } }],
+        });
+        statusCounts.FOLLOW_UP = followUpLeadCount;
 
         res.status(200).json({
             success: true,

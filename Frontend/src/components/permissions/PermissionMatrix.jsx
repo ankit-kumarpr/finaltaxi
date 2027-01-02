@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 /**
  * mode: 'template' — designation checkboxes (selectedKeys)
  * mode: 'override' — employee grant/deny on top of baseKeys
+ * mode: 'effective' — employee checkboxes for the permissions this person should have
  */
 export default function PermissionMatrix({
   groups = [],
@@ -70,12 +71,11 @@ export default function PermissionMatrix({
       {groups.map((group) => {
         const perms = group.permissions || []
         const keys = perms.map((p) => p.key)
-        const allOn =
-          mode === 'template'
-            ? keys.length > 0 && keys.every((k) => selected.has(k))
-            : false
-        const someOn =
-          mode === 'template' ? keys.some((k) => selected.has(k)) && !allOn : false
+        const checkboxMode = mode === 'template' || mode === 'effective'
+        const allOn = checkboxMode
+          ? keys.length > 0 && keys.every((k) => selected.has(k))
+          : false
+        const someOn = checkboxMode ? keys.some((k) => selected.has(k)) && !allOn : false
 
         return (
           <div key={group.key} className="rounded-xl border border-border overflow-hidden">
@@ -84,7 +84,7 @@ export default function PermissionMatrix({
                 <p className="text-[13px] font-semibold text-text">{group.label}</p>
                 <p className="text-[11px] text-text-secondary">{keys.length} permissions</p>
               </div>
-              {mode === 'template' && (
+              {checkboxMode && (
                 <label className="flex items-center gap-2 text-[12px] text-text cursor-pointer">
                   <input
                     type="checkbox"
@@ -110,7 +110,7 @@ export default function PermissionMatrix({
                     <p className="text-[11px] text-text-secondary font-mono">{perm.key}</p>
                   </div>
 
-                  {mode === 'template' ? (
+                  {checkboxMode ? (
                     <label className="flex items-center gap-2 text-[12px] cursor-pointer shrink-0">
                       <input
                         type="checkbox"

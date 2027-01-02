@@ -26,8 +26,10 @@ import PageHeader from '../components/ui/PageHeader'
 import StatCard from '../components/ui/StatCard'
 import StatusBadge from '../components/ui/StatusBadge'
 import { useToast } from '../context/ToastContext'
+import { useAuth } from '../context/AuthContext'
 import { getDashboard } from '../api/dashboard'
-import { formatCurrency, formatDate, formatTravelRange } from '../utils/format'
+import { formatCurrency, formatDate } from '../utils/format'
+import BookingDateTime from '../components/ui/BookingDateTime'
 
 const RANGE_OPTIONS = [
   { value: 'today', label: 'Today' },
@@ -59,7 +61,21 @@ function shortDateLabel(isoDate) {
 
 export default function Dashboard() {
   const { addToast } = useToast()
+  const { can } = useAuth()
   const navigate = useNavigate()
+  const showLeads = can('leads.view')
+  const showFollowups = can('leads.followups')
+  const showMoney = can(['leads.payments', 'accounts.view'])
+  const showCustomers = can('customers.view')
+  const showVendors = can('vendors.view')
+  const showDrivers = can('drivers.view')
+  const showVehicles = can('vehicles.view')
+  const showFleet = showDrivers || showVehicles
+  const moneyPath = can('leads.payments')
+    ? '/payments'
+    : can('accounts.view')
+      ? '/accounts/payment-details'
+      : null
   const [chartTab, setChartTab] = useState('collections')
   const [range, setRange] = useState('7d')
   const [dateOpen, setDateOpen] = useState(false)
@@ -94,8 +110,9 @@ export default function Dashboard() {
 
   const stats = useMemo(() => {
     if (!s) return []
-    return [
-      {
+    const cards = []
+    if (showLeads) {
+      cards.push({
         id: 'leads',
         title: 'Active Leads',
         value: String(s.leadsActive ?? 0),
@@ -107,8 +124,10 @@ export default function Dashboard() {
         sparkline: sparkFromDaily,
         sparkColor: '#6941D9',
         to: '/leads',
-      },
-      {
+      })
+    }
+    if (showMoney) {
+      cards.push({
         id: 'revenue',
         title: 'Collected',
         value: formatCurrency(s.collectedTotal),
@@ -119,13 +138,15 @@ export default function Dashboard() {
         iconColor: '#20B981',
         sparkline: sparkFromDaily,
         sparkColor: '#20B981',
-        to: '/payments',
-      },
-      {
+        to: moneyPath,
+      })
+    }
+    if (showCustomers) {
+      cards.push({
         id: 'customers',
         title: 'Active Customers',
         value: String(s.customersActive ?? 0),
-        change: `${s.vendorsActive ?? 0} vendors`,
+        change: showVendors ? `${s.vendorsActive ?? 0} vendors` : 'Customers',
         trend: 'up',
         icon: 'Users',
         iconBg: '#FFF7ED',
@@ -133,8 +154,10 @@ export default function Dashboard() {
         sparkline: sparkFromDaily.length ? sparkFromDaily.map((_, i) => i + 1) : [1, 2, 3, 4, 5, 6],
         sparkColor: '#F59E0B',
         to: '/customers',
-      },
-      {
+      })
+    }
+    if (showMoney) {
+      cards.push({
         id: 'outstanding',
         title: 'Outstanding',
         value: formatCurrency(s.outstandingAmount),
@@ -145,13 +168,19 @@ export default function Dashboard() {
         iconColor: '#3B82F6',
         sparkline: sparkFromDaily,
         sparkColor: '#3B82F6',
-        to: '/payments',
-      },
-      {
+        to: moneyPath,
+      })
+    }
+    if (showFleet) {
+      cards.push({
         id: 'fleet',
-        title: 'Active Drivers',
-        value: String(s.driversActive ?? 0),
-        change: `${s.vehiclesActive ?? 0} vehicles`,
+        title: showDrivers ? 'Active Drivers' : 'Active Vehicles',
+        value: String(showDrivers ? (s.driversActive ?? 0) : (s.vehiclesActive ?? 0)),
+        change: showDrivers
+          ? showVehicles
+            ? `${s.vehiclesActive ?? 0} vehicles`
+            : 'Drivers'
+          : 'Vehicles',
         trend: 'up',
         icon: 'Star',
         iconBg: '#F4F0FF',
@@ -160,10 +189,22 @@ export default function Dashboard() {
           ? sparkFromDaily.map((v, i) => (v ? i + 2 : 1))
           : [2, 3, 3, 4, 4, 5],
         sparkColor: '#6941D9',
-        to: '/drivers',
-      },
-    ]
-  }, [s, sparkFromDaily])
+        to: showDrivers ? '/drivers' : '/vehicles',
+      })
+    }
+    return cards
+  }, [
+    s,
+    sparkFromDaily,
+    showLeads,
+    showMoney,
+    showCustomers,
+    showVendors,
+    showFleet,
+    showDrivers,
+    showVehicles,
+    moneyPath,
+  ])
 
   const chartData = useMemo(() => {
     const rows = data?.dailyCollections || []
@@ -192,37 +233,55 @@ export default function Dashboard() {
 
   const activities = useMemo(() => {
     const items = []
-    for (const p of data?.recentPayments || []) {
-      items.push({
-        id: `pay-${p.id}`,
-        title: `Payment · ${p.paidTo}`,
-        description: `${formatCurrency(p.amount)} · ${p.paymentMethod}${
-          p.lead?.name ? ` · ${p.lead.name}` : ''
-        }`,
-        time: p.paymentDate ? formatDate(p.paymentDate) : '',
-        icon: 'CreditCard',
-        iconBg: '#F4F0FF',
-        iconColor: '#6941D9',
-        to: p.lead?.code ? `/leads/${p.lead.code}?tab=booking` : '/payments',
-      })
+    if (showMoney) {
+      for (const p of data?.recentPayments || []) {
+        items.push({
+          id: `pay-${p.id}`,
+          title: `Payment · ${p.paidTo}`,
+          description: `${formatCurrency(p.amount)} · ${p.paymentMethod}${
+            p.lead?.name ? ` · ${p.lead.name}` : ''
+          }`,
+          time: p.paymentDate ? formatDate(p.paymentDate) : '',
+          icon: 'CreditCard',
+          iconBg: '#F4F0FF',
+          iconColor: '#6941D9',
+          to: showLeads && p.lead?.code
+            ? `/leads/${p.lead.code}?tab=booking`
+            : moneyPath,
+        })
+      }
     }
-    for (const l of (data?.recentLeads || []).slice(0, 4)) {
-      items.push({
-        id: `lead-${l.id}`,
-        title: 'Lead update',
-        description: `${l.uniqueId || l.code} — ${l.name || 'Customer'} · ${l.status}`,
-        time: timeAgo(l.createdAt),
-        icon: 'CheckCircle2',
-        iconBg: '#ECFDF5',
-        iconColor: '#20B981',
-        to: `/leads/${l.code}`,
-      })
+    if (showLeads) {
+      for (const l of (data?.recentLeads || []).slice(0, 4)) {
+        items.push({
+          id: `lead-${l.id}`,
+          title: 'Lead update',
+          description: `${l.uniqueId || l.code} — ${l.name || 'Customer'} · ${l.status}`,
+          time: timeAgo(l.createdAt),
+          icon: 'CheckCircle2',
+          iconBg: '#ECFDF5',
+          iconColor: '#20B981',
+          to: `/leads/${l.code}`,
+        })
+      }
     }
     return items.slice(0, 6)
-  }, [data])
+  }, [data, showMoney, showLeads, moneyPath])
 
-  const recentLeads = data?.recentLeads || []
-  const upcoming = data?.upcomingTravel || []
+  const recentLeads = showLeads ? data?.recentLeads || [] : []
+  const upcoming = showLeads ? data?.upcomingTravel || [] : []
+  const showActivities = showMoney || showLeads
+  const hasWidgets = stats.length > 0 || showMoney || showActivities || showLeads
+  const statsGridClass =
+    stats.length >= 5
+      ? 'lg:grid-cols-5'
+      : stats.length === 4
+        ? 'lg:grid-cols-4'
+        : stats.length === 3
+          ? 'lg:grid-cols-3'
+          : stats.length === 2
+            ? 'lg:grid-cols-2'
+            : 'lg:grid-cols-1'
 
   return (
     <div>
@@ -274,24 +333,34 @@ export default function Dashboard() {
 
       {loading && !data ? (
         <div className="card p-10 text-center text-[13px] text-text-secondary">Loading dashboard…</div>
+      ) : !hasWidgets ? (
+        <div className="card p-10 text-center">
+          <p className="text-[14px] font-medium text-text">No dashboard modules assigned</p>
+          <p className="text-[13px] text-text-secondary mt-1">
+            Ask an admin to grant the modules you need. The sidebar lists the pages you can open.
+          </p>
+        </div>
       ) : (
         <>
-          {/* Stats — same StatCard design */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
-            {stats.map((stat) => (
-              <button
-                key={stat.id}
-                type="button"
-                className="text-left w-full"
-                onClick={() => stat.to && navigate(stat.to)}
-              >
-                <StatCard {...stat} />
-              </button>
-            ))}
-          </div>
+          {stats.length > 0 ? (
+            <div className={`grid grid-cols-1 sm:grid-cols-2 ${statsGridClass} gap-4 mb-5`}>
+              {stats.map((stat) => (
+                <button
+                  key={stat.id}
+                  type="button"
+                  className="text-left w-full"
+                  onClick={() => stat.to && navigate(stat.to)}
+                >
+                  <StatCard {...stat} />
+                </button>
+              ))}
+            </div>
+          ) : null}
 
           {/* Charts row */}
+          {showMoney || showActivities ? (
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 mb-5">
+            {showMoney ? (
             <div className="card p-4 xl:col-span-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
                 <h2 className="text-[15px] font-semibold text-text">Collections Overview</h2>
@@ -370,8 +439,10 @@ export default function Dashboard() {
                 </p>
               ) : null}
             </div>
+            ) : null}
 
             {/* Payment methods pie — same card style as Top Services */}
+            {showMoney ? (
             <div className="card p-4 xl:col-span-3">
               <h2 className="text-[15px] font-semibold text-text mb-4">By Method</h2>
               {methodPie.length === 0 ? (
@@ -421,9 +492,11 @@ export default function Dashboard() {
                 </>
               )}
             </div>
+            ) : null}
 
             {/* Recent Activities */}
-            <div className="card p-4 xl:col-span-4">
+            {showActivities ? (
+            <div className={`card p-4 ${showMoney ? 'xl:col-span-4' : 'xl:col-span-12'}`}>
               <div className="flex items-center justify-between mb-4">
                 <h2 className="text-[15px] font-semibold text-text">Recent Activities</h2>
                 <button
@@ -466,9 +539,12 @@ export default function Dashboard() {
                 )}
               </div>
             </div>
+            ) : null}
           </div>
+          ) : null}
 
           {/* Bottom row */}
+          {showLeads ? (
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
             <div className="card overflow-hidden xl:col-span-8">
               <div className="flex items-center justify-between px-4 py-3.5 border-b border-border">
@@ -517,7 +593,11 @@ export default function Dashboard() {
                           <td className="px-4 py-3 text-[13px] font-medium text-text">{l.name || '—'}</td>
                           <td className="px-4 py-3 text-[12px] text-text-secondary">{l.phone || '—'}</td>
                           <td className="px-4 py-3 text-[12px] text-text-secondary">
-                            {formatTravelRange(l.travelDate, l.travelEndDate)}
+                            <BookingDateTime
+                              date={l.travelDate}
+                              endDate={l.travelEndDate}
+                              time={l.travelTime}
+                            />
                           </td>
                           <td className="px-4 py-3">
                             <StatusBadge status={l.status} />
@@ -573,14 +653,18 @@ export default function Dashboard() {
                           {l.uniqueId || l.code} · {l.status}
                         </p>
                       </div>
-                      <span className="text-[11px] text-text-secondary shrink-0">
-                        {formatTravelRange(l.travelDate, l.travelEndDate)}
+                      <span className="shrink-0">
+                        <BookingDateTime
+                          date={l.travelDate}
+                          endDate={l.travelEndDate}
+                          time={l.travelTime}
+                        />
                       </span>
                     </button>
                   ))
                 )}
               </div>
-              {(s?.todayFollowUps > 0 || s?.overdueFollowUps > 0) && (
+              {showFollowups && (s?.todayFollowUps > 0 || s?.overdueFollowUps > 0) && (
                 <div className="px-4 py-3 border-t border-border bg-surface-muted text-[12px] flex justify-between">
                   <span className="text-text-secondary">Follow-ups</span>
                   <span className="font-semibold">
@@ -590,6 +674,7 @@ export default function Dashboard() {
               )}
             </div>
           </div>
+          ) : null}
         </>
       )}
     </div>

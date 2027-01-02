@@ -5,6 +5,7 @@ import PageHeader from '../../components/ui/PageHeader'
 import SearchInput from '../../components/ui/SearchInput'
 import FilterDropdown from '../../components/ui/FilterDropdown'
 import StatusBadge from '../../components/ui/StatusBadge'
+import StatusToggle from '../../components/ui/StatusToggle'
 import ActionMenu from '../../components/ui/ActionMenu'
 import EmptyState from '../../components/ui/EmptyState'
 import Pagination from '../../components/ui/Pagination'
@@ -16,6 +17,7 @@ import { useListQuery } from '../../hooks/useListQuery'
 import {
   listCustomers,
   deleteCustomer,
+  changeCustomerStatus,
   CUSTOMER_TYPES,
   CUSTOMER_STATUSES,
   exportCustomersExcel,
@@ -48,6 +50,7 @@ export default function CustomersList() {
   const [loading, setLoading] = useState(true)
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [exportBusy, setExportBusy] = useState('')
+  const [statusBusyCode, setStatusBusyCode] = useState('')
 
   const buildFilterParams = useCallback(() => {
     const params = {}
@@ -266,7 +269,26 @@ export default function CustomersList() {
                     </td>
                     <td className="px-4 py-3 text-[12px] text-text-secondary">{r.city || '—'}</td>
                     <td className="px-4 py-3">
-                      <StatusBadge status={r.status} />
+                      {can('customers.status') ? (
+                        <StatusToggle
+                          status={r.status || 'ACTIVE'}
+                          busy={statusBusyCode === r.code}
+                          onChange={async (next) => {
+                            setStatusBusyCode(r.code)
+                            try {
+                              await changeCustomerStatus(r.code, next)
+                              addToast(`Marked ${String(next).toLowerCase()}`, 'success')
+                              load()
+                            } catch (err) {
+                              addToast(err.message || 'Status update failed', 'error')
+                            } finally {
+                              setStatusBusyCode('')
+                            }
+                          }}
+                        />
+                      ) : (
+                        <StatusBadge status={r.status} />
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <ActionMenu

@@ -13,7 +13,9 @@ import FormField from '../../components/ui/FormField'
 import { useToast } from '../../context/ToastContext'
 import { useListQuery } from '../../hooks/useListQuery'
 import { listAllInvoices, INVOICE_STATUSES } from '../../api/invoices'
-import { formatCurrency, formatDate, formatTravelRange } from '../../utils/format'
+import { formatCurrency, formatDate } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
+import TableLocations from '../../components/ui/TableLocations'
 
 export default function InvoicesList() {
   const { addToast } = useToast()
@@ -215,13 +217,17 @@ export default function InvoicesList() {
                         {r.bookingNo || r.booking?.uniqueId || '—'}
                       </td>
                       <td className="px-4 py-3 text-[12px]">
-                        <p>{formatTravelRange(r.travelDate, r.travelEndDate)}</p>
-                        <p
-                          className="text-[11px] text-text-secondary truncate max-w-[140px]"
-                          title={`${r.pickupAddress || ''} → ${r.dropAddress || ''}`}
-                        >
-                          {r.pickupAddress || '—'} → {r.dropAddress || '—'}
-                        </p>
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.pickupTime || r.lead?.travelTime}
+                        />
+                        <TableLocations
+                          pickup={r.pickupAddress}
+                          drop={r.dropAddress}
+                          layout="combined"
+                          className="text-[11px] text-text-secondary max-w-[140px]"
+                        />
                         <div className="max-w-[140px]">
                           <StoppagesHint items={r.lead?.stoppages} />
                           <ZoneHint value={r.lead?.zoneName} />

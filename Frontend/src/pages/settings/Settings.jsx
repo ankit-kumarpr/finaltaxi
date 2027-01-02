@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import PageHeader from '../../components/ui/PageHeader'
 import { useToast } from '../../context/ToastContext'
+import { useAuth } from '../../context/AuthContext'
 import {
   getNotificationPreferences,
   updateNotificationPreferences,
@@ -44,6 +45,7 @@ const defaultNotifPrefs = {
 }
 
 export default function Settings() {
+  const { can } = useAuth()
   const [notifications, setNotifications] = useState({ ...defaultNotifPrefs })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -114,21 +116,37 @@ export default function Settings() {
         )}
       </div>
 
-      <p className="text-[12px] text-text-secondary max-w-lg">
-        Company details →{' '}
-        <Link to="/company" className="text-primary font-medium">
-          Company Profile
-        </Link>
-        . Integrations →{' '}
-        <Link to="/api-keys" className="text-primary font-medium">
-          API Keys
-        </Link>
-        . Service areas →{' '}
-        <Link to="/zones" className="text-primary font-medium">
-          Zones
-        </Link>
-        .
-      </p>
+      {can(['company.view', 'company.edit']) || can(['api_keys.view', 'api_keys.edit']) || can('zones.view') ? (
+        <p className="text-[12px] text-text-secondary max-w-lg">
+          {can(['company.view', 'company.edit']) ? (
+            <>
+              Company details →{' '}
+              <Link to="/company" className="text-primary font-medium">
+                Company Profile
+              </Link>
+              .{' '}
+            </>
+          ) : null}
+          {can(['api_keys.view', 'api_keys.edit']) ? (
+            <>
+              Integrations →{' '}
+              <Link to="/api-keys" className="text-primary font-medium">
+                API Keys
+              </Link>
+              .{' '}
+            </>
+          ) : null}
+          {can('zones.view') ? (
+            <>
+              Service areas →{' '}
+              <Link to="/zones" className="text-primary font-medium">
+                Zones
+              </Link>
+              .
+            </>
+          ) : null}
+        </p>
+      ) : null}
     </div>
   )
 }

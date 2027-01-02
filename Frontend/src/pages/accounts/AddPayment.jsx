@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Pencil, RefreshCw, Save, Search, X } from 'lucide-react'
+import { Eye, Pencil, RefreshCw, Save, Search, X } from 'lucide-react'
 import PageHeader from '../../components/ui/PageHeader'
 import FormField from '../../components/ui/FormField'
 import EmptyState from '../../components/ui/EmptyState'
 import SearchInput from '../../components/ui/SearchInput'
 import Modal from '../../components/ui/Modal'
+import ActionMenu from '../../components/ui/ActionMenu'
 import CustomerTypeBadge from '../../components/ui/CustomerTypeBadge'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
@@ -18,11 +19,14 @@ import {
 import {
   buildPaymentRecordFormData,
   getPaymentSummary,
+  getRazorpayStatus,
   recordPayment,
   updatePayment,
 } from '../../api/leads'
+import PaymentQrPanel from '../../components/ui/PaymentQrPanel'
 import { PAYMENT_METHOD_OPTIONS } from '../../api/payments'
 import { formatCurrency, formatDateTime, formatTravelRange } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 const TYPE_OPTIONS = [
   { value: 'FULL', label: 'Full' },
@@ -86,6 +90,27 @@ const mapPayoutEntries = (row) => {
   }))
 }
 
+const isDriverPartyOf = (p) => String(p?.paidTo || '').toUpperCase() === 'DRIVER'
+
+const driverNameOf = (p, selected) =>
+  p?.driverName || p?.vendorName || selected?.booking?.driver?.name || ''
+
+const partyLabelOf = (p, selected) => {
+  if (isDriverPartyOf(p)) return driverNameOf(p, selected) || 'Driver'
+  return 'Customer'
+}
+
+const partyNameOf = (p, selected) =>
+  isDriverPartyOf(p) ? '' : selected?.name || ''
+
+const payStatusLabelOf = (p) => {
+  const payStatus = String(p?.paymentType || '').toUpperCase()
+  if (payStatus === 'HALF' || payStatus === 'ADVANCE') return 'Half'
+  if (payStatus === 'FULL') return 'Full'
+  if (payStatus === 'PARTIAL') return 'Partial'
+  return payStatus || '—'
+}
+
 const mergePayEntries = (records, row) => {
   const customerRows = (Array.isArray(records) ? records : []).map((r) => ({
     ...r,
@@ -113,7 +138,7 @@ const emptyForm = () => ({
 
 export default function AddPayment() {
   const { addToast } = useToast()
-  const { user, isSuperAdmin } = useAuth()
+  const { user, isSuperAdmin, can } = useAuth()
 
   const [query, setQuery] = useState('')
   const [searching, setSearching] = useState(false)
@@ -122,6 +147,8 @@ export default function AddPayment() {
   const [payEntries, setPayEntries] = useState([])
   const [payPending, setPayPending] = useState(null)
   const [payLoading, setPayLoading] = useState(false)
+  const [razorpayReady, setRazorpayReady] = useState(false)
+  const [qrConfirm, setQrConfirm] = useState(null)
 
   const [form, setForm] = useState(emptyForm)
   const [saving, setSaving] = useState(false)
@@ -130,6 +157,7 @@ export default function AddPayment() {
   const [editTarget, setEditTarget] = useState(null)
   const [editForm, setEditForm] = useState(null)
   const [editBusy, setEditBusy] = useState(false)
+  const [viewTarget, setViewTarget] = useState(null)
   const [nowMs, setNowMs] = useState(() => Date.now())
 
   useEffect(() => {
@@ -137,6 +165,12 @@ export default function AddPayment() {
     const id = setInterval(() => setNowMs(Date.now()), 1000)
     return () => clearInterval(id)
   }, [payEntries.length])
+
+  useEffect(() => {
+    getRazorpayStatus('led_new')
+      .then((j) => setRazorpayReady(Boolean(j.data?.configured)))
+      .catch(() => setRazorpayReady(false))
+  }, [])
 
   const runSearch = async (e) => {
     e?.preventDefault?.()
@@ -149,6 +183,8 @@ export default function AddPayment() {
     setSelected(null)
     setPayEntries([])
     setPayPending(null)
+    setQrConfirm(null)
+    setViewTarget(null)
     try {
       const dateMatch = raw.match(/^(\d{4}-\d{2}-\d{2})$/)
       const params = { limit: 30 }
@@ -189,7 +225,7 @@ export default function AddPayment() {
   }
 
   const entryEditable = (p) => {
-    if (isSuperAdmin || String(user?.role || '').toUpperCase() === 'ADMIN') return true
+    if (isSuperAdmin || can('accounts.lock')) return true
     const created = p?.createdAt ? new Date(p.createdAt).getTime() : 0
     if (!created || nowMs - created > EDIT_WINDOW_MS) return false
     const byId = String(p?.recordedBy?.id || '')
@@ -345,6 +381,8 @@ export default function AddPayment() {
     setSelected(row)
     setPayEntries([])
     setPayPending(null)
+    setQrConfirm(null)
+    setViewTarget(null)
     setForm((f) => ({
       ...emptyForm(),
       paymentDate: toDateTimeLocal(),
@@ -353,6 +391,32 @@ export default function AddPayment() {
       driverId: row.booking?.driver?.id || '',
     }))
     loadPayEntries(row.leadCode, row)
+  }
+
+  const customerPending = useMemo(() => {
+    if (payPending != null) return Math.max(0, Number(payPending) || 0)
+    return Math.max(0, Number(selected?.booking?.balance) || 0)
+  }, [payPending, selected])
+
+  const refreshAfterQrPayment = async (request, paySummary) => {
+    setQrConfirm({
+      amount: Number(request?.amount) || 0,
+      pending:
+        paySummary?.totalPending != null
+          ? Math.max(0, Number(paySummary.totalPending) || 0)
+          : null,
+    })
+    if (!selected?.leadCode) return
+    const refreshed = await refreshSelectedTrip(selected)
+    const data = await loadPayEntries(refreshed.leadCode, refreshed)
+    const pending =
+      data?.totalPending != null
+        ? Math.max(0, Number(data.totalPending) || 0)
+        : Math.max(0, Number(refreshed.booking?.balance) || 0)
+    setForm((f) => ({
+      ...f,
+      amount: pending > 0 ? String(pending) : '',
+    }))
   }
 
   const summary = useMemo(() => {
@@ -504,9 +568,11 @@ export default function AddPayment() {
     <div>
       <PageHeader
         title="Add payment"
-        subtitle="Search by lead, phone, ID, or travel date. Customer is collection. Vendor (Driver) is driver payout."
+        subtitle="Search by lead, phone, ID, or travel date. Customer is collection. Driver is payout."
         actions={
           <div className="flex gap-2 flex-wrap">
+            {can('accounts.view') ? (
+              <>
             <Link to="/accounts/driver-payments" className="btn btn-secondary">
               Driver payments
             </Link>
@@ -516,6 +582,8 @@ export default function AddPayment() {
             <Link to="/accounts/payment-details" className="btn btn-secondary">
               Payment details
             </Link>
+              </>
+            ) : null}
           </div>
         }
       />
@@ -540,6 +608,9 @@ export default function AddPayment() {
                 setQuery('')
                 setResults([])
                 setSelected(null)
+                setPayEntries([])
+                setPayPending(null)
+                setViewTarget(null)
               }}
             >
               <RefreshCw size={14} /> Clear
@@ -592,7 +663,11 @@ export default function AddPayment() {
                         <p className="text-[10px] text-text-secondary">{r.phone}</p>
                       </td>
                       <td className="px-3 py-2 text-[12px] whitespace-nowrap">
-                        {formatTravelRange(r.travelDate, r.travelEndDate)}
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.pickupTime || r.travelTime}
+                        />
                       </td>
                       <td className="px-3 py-2 text-[12px]">
                         <p>{formatCurrency(r.booking?.totalAmount)}</p>
@@ -631,7 +706,11 @@ export default function AddPayment() {
               </div>
               <div>
                 <p className="text-[10px] uppercase text-text-secondary">Journey date</p>
-                <p className="font-medium">{summary.journeyDate}</p>
+                <BookingDateTime
+                  date={selected?.travelDate}
+                  endDate={selected?.travelEndDate}
+                  time={selected?.pickupTime || selected?.travelTime}
+                />
               </div>
               <div>
                 <p className="text-[10px] uppercase text-text-secondary">Final fare</p>
@@ -683,6 +762,46 @@ export default function AddPayment() {
             </div>
           </div>
 
+          {customerPending > 0 || qrConfirm ? (
+            <div className="card p-4 mb-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[13px] font-semibold">Remaining payment QR</p>
+                <p className="text-[12px] text-text-secondary">
+                  Pending{' '}
+                  <span className="font-semibold text-danger">
+                    {formatCurrency(customerPending)}
+                  </span>
+                </p>
+              </div>
+              {qrConfirm ? (
+                <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] text-emerald-800">
+                  Payment received
+                  {qrConfirm.amount ? ` · ${formatCurrency(qrConfirm.amount)}` : ''}
+                  {customerPending > 0
+                    ? ` · still pending ${formatCurrency(customerPending)}`
+                    : ' · customer pending is clear'}
+                </div>
+              ) : null}
+              {!razorpayReady ? (
+                <p className="text-[12px] text-text-secondary">
+                  Razorpay keys missing. Add Key ID/Secret in API Keys settings (or .env).
+                </p>
+              ) : null}
+              {customerPending > 0 ? (
+                <PaymentQrPanel
+                  leadCode={selected.leadCode}
+                  amount={customerPending}
+                  paidTo="COMPANY"
+                  allowSendAfterPaid
+                  disabled={!razorpayReady}
+                  addToast={addToast}
+                  helper="Send the remaining amount QR to the customer by email, WhatsApp, and SMS. This screen updates when payment is received."
+                  onPaid={refreshAfterQrPayment}
+                />
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="card overflow-hidden mb-4">
             <div className="px-4 py-2.5 border-b border-border text-[13px] font-medium bg-surface-muted flex flex-wrap items-center justify-between gap-2">
               <span>Payment entries ({payEntries.length})</span>
@@ -705,54 +824,39 @@ export default function AddPayment() {
             </div>
             {payEntries.length ? (
               <div className="overflow-x-auto">
-                <table className="w-full text-left min-w-[1280px]">
+                <table className="w-full text-left">
                   <thead>
                     <tr className="border-b border-border text-[11px] uppercase text-text-secondary">
                       <th className="px-3 py-2 font-medium">Party type</th>
                       <th className="px-3 py-2 font-medium">Payment date time</th>
                       <th className="px-3 py-2 font-medium">Transaction status</th>
-                      <th className="px-3 py-2 font-medium">Payment status</th>
                       <th className="px-3 py-2 font-medium">Payment mode</th>
                       <th className="px-3 py-2 font-medium">Payment received</th>
                       <th className="px-3 py-2 font-medium">Payment paid</th>
-                      <th className="px-3 py-2 font-medium">Reference / UTR / Txn ID</th>
-                      <th className="px-3 py-2 font-medium">Proof payment</th>
-                      <th className="px-3 py-2 font-medium">Remark</th>
-                      <th className="px-3 py-2 font-medium" />
+                      <th className="px-3 py-2 font-medium text-right w-12" />
                     </tr>
                   </thead>
                   <tbody>
                     {payEntries.map((p, idx) => {
                       const canEdit = entryEditable(p)
-                      const countdown = formatEditCountdown(p.createdAt, nowMs)
-                      const isAdminEditor =
-                        isSuperAdmin || String(user?.role || '').toUpperCase() === 'ADMIN'
-                      const isDriverParty = String(p.paidTo || '').toUpperCase() === 'DRIVER'
-                      const partyLabel = isDriverParty ? 'Vendor (Driver)' : 'Customer'
-                      const partyName = isDriverParty
-                        ? p.driverName || p.vendorName || ''
-                        : selected?.name || ''
-                      const payStatus = String(p.paymentType || '').toUpperCase()
-                      const payStatusLabel =
-                        payStatus === 'HALF' || payStatus === 'ADVANCE'
-                          ? 'Half'
-                          : payStatus === 'FULL'
-                            ? 'Full'
-                            : payStatus === 'PARTIAL'
-                              ? 'Partial'
-                              : payStatus || '—'
-                      const proofUrl = p.proof?.url || ''
+                      const isDriverParty = isDriverPartyOf(p)
+                      const partyLabel = partyLabelOf(p, selected)
+                      const partyName = partyNameOf(p, selected)
                       return (
                         <tr
                           key={`${p.kind || 'PAYMENT'}-${p.id || p._id || idx}`}
                           className="border-b border-border last:border-0 text-[12px]"
                         >
                           <td className="px-3 py-2">
-                            <p className="font-medium">{partyLabel}</p>
+                            <p className="font-medium truncate max-w-[160px]" title={partyLabel}>
+                              {partyLabel}
+                            </p>
                             {partyName ? (
                               <p className="text-[10px] text-text-secondary truncate max-w-[140px]" title={partyName}>
                                 {partyName}
                               </p>
+                            ) : isDriverParty ? (
+                              <p className="text-[10px] text-text-secondary">Driver</p>
                             ) : null}
                           </td>
                           <td className="px-3 py-2 whitespace-nowrap">
@@ -765,7 +869,6 @@ export default function AddPayment() {
                               <span className="text-emerald-700 font-medium">Paid</span>
                             )}
                           </td>
-                          <td className="px-3 py-2">{payStatusLabel}</td>
                           <td className="px-3 py-2">{p.paymentMethod || '—'}</td>
                           <td className="px-3 py-2 font-semibold tabular-nums">
                             {isDriverParty ? '—' : formatCurrency(p.amount)}
@@ -773,60 +876,25 @@ export default function AddPayment() {
                           <td className="px-3 py-2 font-semibold tabular-nums">
                             {isDriverParty ? formatCurrency(p.amount) : '—'}
                           </td>
-                          <td className="px-3 py-2 break-all max-w-[140px]">
-                            {p.transactionReference || '—'}
-                          </td>
-                          <td className="px-3 py-2">
-                            {proofUrl ? (
-                              <a
-                                href={proofUrl}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="text-primary hover:underline"
-                              >
-                                View
-                              </a>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td
-                            className="px-3 py-2 text-text-secondary max-w-[140px] truncate"
-                            title={p.notes || ''}
-                          >
-                            {p.notes || '—'}
-                          </td>
                           <td className="px-3 py-2 text-right">
-                            <div className="inline-flex flex-col items-end gap-0.5">
-                              {countdown ? (
-                                <span
-                                  className="text-[10px] font-medium tabular-nums text-amber-700"
-                                  title="Edit window remaining"
-                                >
-                                  {countdown}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] text-text-secondary">
-                                  {isAdminEditor ? 'Admin only' : 'Expired'}
-                                </span>
-                              )}
-                              {canEdit ? (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-sm"
-                                  onClick={() => openEditEntry(p)}
-                                  title={
-                                    countdown
-                                      ? `Edit · ${countdown} left`
-                                      : 'Edit (admin)'
-                                  }
-                                >
-                                  <Pencil size={12} /> Edit
-                                </button>
-                              ) : (
-                                <span className="text-[10px] text-text-secondary">Locked</span>
-                              )}
-                            </div>
+                            <ActionMenu
+                              items={[
+                                {
+                                  key: 'view',
+                                  label: 'View',
+                                  icon: Eye,
+                                  tone: 'info',
+                                  onClick: () => setViewTarget(p),
+                                },
+                                {
+                                  key: 'edit',
+                                  label: 'Edit',
+                                  icon: Pencil,
+                                  hidden: !canEdit,
+                                  onClick: () => openEditEntry(p),
+                                },
+                              ]}
+                            />
                           </td>
                         </tr>
                       )
@@ -852,7 +920,7 @@ export default function AddPayment() {
               <FormField
                 label="Party type"
                 required
-                helper="Customer = collection. Vendor (Driver) = driver payout."
+                helper="Customer = money received from the customer. Driver = payout paid to the trip driver."
               >
                 <select
                   className="form-input"
@@ -878,7 +946,7 @@ export default function AddPayment() {
                   }}
                 >
                   <option value="CUSTOMER">Customer</option>
-                  <option value="DRIVER">Vendor (Driver)</option>
+                  <option value="DRIVER">{selected.booking?.driver?.name || 'Driver'}</option>
                 </select>
               </FormField>
               <FormField label="Payment date time" required>
@@ -951,7 +1019,7 @@ export default function AddPayment() {
                 helper={
                   form.paidFrom === 'DRIVER'
                     ? `Payout pending max ${formatCurrency(payoutPendingOf(selected))}`
-                    : 'Select Vendor (Driver) to record a payout'
+                    : 'Select Driver to record a payout'
                 }
               >
                 <input
@@ -1049,6 +1117,8 @@ export default function AddPayment() {
                   setSelected(null)
                   setPayEntries([])
                   setPayPending(null)
+                  setQrConfirm(null)
+                  setViewTarget(null)
                   setForm(emptyForm())
                 }}
               >
@@ -1066,6 +1136,103 @@ export default function AddPayment() {
           description="Search above and pick a trip to open the Add payment form."
         />
       ) : null}
+
+      <Modal
+        open={Boolean(viewTarget)}
+        onClose={() => setViewTarget(null)}
+        title="Payment entry"
+        size="md"
+        footer={
+          <>
+            <button type="button" className="btn btn-secondary" onClick={() => setViewTarget(null)}>
+              Close
+            </button>
+            {viewTarget && entryEditable(viewTarget) ? (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  const entry = viewTarget
+                  setViewTarget(null)
+                  openEditEntry(entry)
+                }}
+              >
+                <Pencil size={14} /> Edit
+              </button>
+            ) : null}
+          </>
+        }
+      >
+        {viewTarget ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Party type</p>
+              <p className="font-medium">{partyLabelOf(viewTarget, selected)}</p>
+              {partyNameOf(viewTarget, selected) ? (
+                <p className="text-[11px] text-text-secondary">{partyNameOf(viewTarget, selected)}</p>
+              ) : isDriverPartyOf(viewTarget) ? (
+                <p className="text-[11px] text-text-secondary">Driver</p>
+              ) : null}
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Payment date time</p>
+              <p className="font-medium">
+                {formatDateTime(viewTarget.createdAt || viewTarget.paymentDate) || '—'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Transaction status</p>
+              <p className={`font-medium ${viewTarget.isVoid ? 'text-danger' : 'text-emerald-700'}`}>
+                {viewTarget.isVoid ? 'Unpaid' : 'Paid'}
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Payment status</p>
+              <p className="font-medium">{payStatusLabelOf(viewTarget)}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Payment mode</p>
+              <p className="font-medium">{viewTarget.paymentMethod || '—'}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">
+                {isDriverPartyOf(viewTarget) ? 'Payment paid' : 'Payment received'}
+              </p>
+              <p className="font-semibold tabular-nums">{formatCurrency(viewTarget.amount)}</p>
+            </div>
+            <div className="sm:col-span-2">
+              <p className="text-[10px] uppercase text-text-secondary">Reference / UTR / Txn ID</p>
+              <p className="font-medium break-all">{viewTarget.transactionReference || '—'}</p>
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Proof payment</p>
+              {viewTarget.proof?.url ? (
+                <a
+                  href={viewTarget.proof.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary hover:underline font-medium"
+                >
+                  Open proof
+                </a>
+              ) : (
+                <p className="font-medium">—</p>
+              )}
+            </div>
+            <div>
+              <p className="text-[10px] uppercase text-text-secondary">Edit window</p>
+              <p className="font-medium">
+                {formatEditCountdown(viewTarget.createdAt, nowMs) ||
+                  (isSuperAdmin || can('accounts.lock') ? 'Admin only' : 'Expired')}
+              </p>
+            </div>
+            <div className="sm:col-span-2">
+              <p className="text-[10px] uppercase text-text-secondary">Remark</p>
+              <p className="font-medium whitespace-pre-wrap">{viewTarget.notes || '—'}</p>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
 
       <Modal
         open={Boolean(editTarget && editForm)}
@@ -1122,7 +1289,9 @@ export default function AddPayment() {
                 }
               >
                 <option value="COMPANY">Customer</option>
-                <option value="DRIVER">Vendor (Driver)</option>
+                <option value="DRIVER">
+                  {driverNameOf(editTarget, selected) || 'Driver'}
+                </option>
               </select>
             </FormField>
             <FormField label="Payment date time">

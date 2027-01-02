@@ -8,8 +8,15 @@ const { PAYMENT_METHODS } = require("../models/PaymentRecord");
 const Lead = require("../models/Lead");
 const Booking = require("../models/Booking");
 const { logLeadActivity } = require("../utils/leadWorkflow");
+const { billableCharge } = require("../utils/chargeInclusion");
 const { uploadFile, isCloudinaryConfigured } = require("../config/cloudinary");
 const { removeLocalFile } = require("../config/upload");
+const { userHasPermission } = require("../utils/resolvePermissions");
+const {
+    applyLeadIdZoneFilter,
+    getVisibleLeadIdSet,
+    getVisibleLeadIds,
+} = require("../utils/zoneAccess");
 
 const ONLINE_METHODS = ["RAZORPAY", "UPI", "CARD", "BANK_TRANSFER"];
 const PAYOUT_METHODS = ["UPI", "BANK_TRANSFER", "CASH", "CARD", "RAZORPAY", "OTHER"];
@@ -18,7 +25,7 @@ const PAYOUT_EDIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour — same as customer pay
 
 const isAccountsAdmin = (user) =>
     Boolean(
-        user?.isSuperAdmin || String(user?.role || "").toUpperCase() === "ADMIN"
+        user?.isSuperAdmin || userHasPermission(user?.permissions, "accounts.lock")
     );
 
 const canEditPayoutEntry = (user, entry) => {
@@ -41,8 +48,8 @@ const normalizePayoutType = (raw) => {
 
 const sumLeadExtras = (lead) =>
     round2(
-        (Number(lead?.tollCharges) || 0) +
-            (Number(lead?.parkingCharges) || 0) +
+        billableCharge(lead?.tollInclusion, lead?.tollCharges) +
+            billableCharge(lead?.parkingInclusion, lead?.parkingCharges) +
             (Number(lead?.otherCharges) || 0)
     );
 
@@ -490,7 +497,7 @@ const computeDriverPayoutTotals = async () => {
         ];
         const leads = leadIds.length
             ? await Lead.find({ _id: { $in: leadIds } })
-                  .select("tollCharges parkingCharges otherCharges")
+                  .select("tollCharges parkingCharges tollInclusion parkingInclusion otherCharges")
                   .lean()
             : [];
         const leadMap = Object.fromEntries(leads.map((l) => [String(l._id), l]));
@@ -587,14 +594,15 @@ const buildSummary = (rows, payoutTotals = null) => {
     };
 };
 
-const fetchDetailRows = async (query = {}) => {
+const fetchDetailRows = async (query = {}, user = null) => {
     const { filter, collectionType, customerType } = await buildPaymentFilter(query);
+    if (user) await applyLeadIdZoneFilter({ user }, filter, "lead");
 
     const docs = await PaymentRecord.find(filter)
         .populate({
             path: "lead",
             select:
-                "code uniqueId name phone status convertedCustomer tollCharges parkingCharges otherCharges",
+                "code uniqueId name phone status convertedCustomer tollCharges parkingCharges tollInclusion parkingInclusion otherCharges",
             populate: { path: "convertedCustomer", select: "customerType uniqueId code" },
         })
         .populate({
@@ -623,7 +631,7 @@ const listPaymentDetails = async (req, res, next) => {
         const { page = 1, limit = 20 } = req.query;
         const { pageNum, limitNum, skip } = parsePagination(page, limit);
         const [allRows, payoutTotals] = await Promise.all([
-            fetchDetailRows(req.query),
+            fetchDetailRows(req.query, req.user),
             computeDriverPayoutTotals(),
         ]);
         const summary = buildSummary(allRows, payoutTotals);
@@ -683,7 +691,7 @@ const exportSheetRows = (rows) =>
 const exportPaymentDetailsExcel = async (req, res, next) => {
     try {
         const [rows, payoutTotals] = await Promise.all([
-            fetchDetailRows(req.query),
+            fetchDetailRows(req.query, req.user),
             computeDriverPayoutTotals(),
         ]);
         const sheetRows = exportSheetRows(rows);
@@ -727,7 +735,7 @@ const exportPaymentDetailsExcel = async (req, res, next) => {
 const exportPaymentDetailsPdf = async (req, res, next) => {
     try {
         const [rows, payoutTotals] = await Promise.all([
-            fetchDetailRows(req.query),
+            fetchDetailRows(req.query, req.user),
             computeDriverPayoutTotals(),
         ]);
         const summary = buildSummary(rows, payoutTotals);
@@ -1216,7 +1224,7 @@ const updateDriverPayoutEntry = async (req, res, next) => {
 
         const lead = booking.lead
             ? await Lead.findById(booking.lead)
-                  .select("code tollCharges parkingCharges otherCharges")
+                  .select("code tollCharges parkingCharges tollInclusion parkingInclusion otherCharges")
                   .lean()
             : null;
 
@@ -1355,10 +1363,10 @@ const updateDriverPayoutEntry = async (req, res, next) => {
  */
 const unlockDriverPayout = async (req, res, next) => {
     try {
-        if (!req.user?.isSuperAdmin) {
+        if (!isAccountsAdmin(req.user)) {
             return res.status(403).json({
                 success: false,
-                message: "Only admin can unlock driver payout",
+                message: "You do not have permission to unlock driver payout",
             });
         }
         const id = req.params.bookingId;
@@ -1386,7 +1394,7 @@ const unlockDriverPayout = async (req, res, next) => {
 
         const lead = booking.lead
             ? await Lead.findById(booking.lead)
-                  .select("tollCharges parkingCharges otherCharges")
+                  .select("tollCharges parkingCharges tollInclusion parkingInclusion otherCharges")
                   .lean()
             : null;
 
@@ -1493,12 +1501,19 @@ const listDriverPayouts = async (req, res, next) => {
             let bookings = await Booking.find(bookingFilter)
                 .populate(
                     "lead",
-                    "code uniqueId name phone tollCharges parkingCharges otherCharges"
+                    "code uniqueId name phone tollCharges parkingCharges tollInclusion parkingInclusion otherCharges"
                 )
                 .populate("driver", "name phone")
                 .sort({ travelDate: -1, updatedAt: -1 })
                 .limit(5000)
                 .lean();
+
+            const visibleLeadIds = await getVisibleLeadIdSet(req.user);
+            if (visibleLeadIds) {
+                bookings = bookings.filter((b) =>
+                    visibleLeadIds.has(String(b.lead?._id || b.lead || ""))
+                );
+            }
 
             let rows = bookings
                 .map((b) => mapTripPayoutRow(b, b.lead, b.driver))
@@ -1563,6 +1578,8 @@ const listDriverPayouts = async (req, res, next) => {
         const bookingMatch = {
             "driverPayoutHistory.0": { $exists: true },
         };
+        const visibleLeadIds = await getVisibleLeadIds(req.user);
+        if (visibleLeadIds) bookingMatch.lead = { $in: visibleLeadIds };
         if (["UNPAID", "PARTIAL", "PAID"].includes(status)) {
             bookingMatch.driverPayoutStatus = status;
         }
@@ -1940,7 +1957,7 @@ const mapCompleteReportRow = (booking, paymentAgg = null) => {
     };
 };
 
-const fetchCompleteReportRows = async (query = {}) => {
+const fetchCompleteReportRows = async (query = {}, user = null) => {
     const search = String(query.search || "").trim();
     const paymentStatus = String(query.paymentStatus || "").trim().toUpperCase();
     const payoutStatus = String(query.payoutStatus || "").trim().toUpperCase();
@@ -1968,7 +1985,7 @@ const fetchCompleteReportRows = async (query = {}) => {
         .populate({
             path: "lead",
             select:
-                `code uniqueId name phone email status convertedCustomer tollCharges parkingCharges otherCharges ${TRIP_EXTRAS_FIELDS}`,
+                `code uniqueId name phone email status convertedCustomer tollCharges parkingCharges tollInclusion parkingInclusion otherCharges ${TRIP_EXTRAS_FIELDS}`,
             populate: [
                 {
                     path: "convertedCustomer",
@@ -1984,6 +2001,13 @@ const fetchCompleteReportRows = async (query = {}) => {
         .sort({ travelDate: -1, createdAt: -1 })
         .limit(5000)
         .lean();
+
+    const visibleLeadIds = user ? await getVisibleLeadIdSet(user) : null;
+    if (visibleLeadIds) {
+        bookings = bookings.filter((b) =>
+            visibleLeadIds.has(String(b.lead?._id || b.lead || ""))
+        );
+    }
 
     if (search) {
         const q = search.toLowerCase();
@@ -2092,7 +2116,7 @@ const listCompleteReport = async (req, res, next) => {
             req.query.page,
             req.query.limit
         );
-        const allRows = await fetchCompleteReportRows(req.query);
+        const allRows = await fetchCompleteReportRows(req.query, req.user);
         const summary = buildCompleteReportSummary(allRows);
         const total = allRows.length;
         const rows = allRows.slice(skip, skip + limitNum);
@@ -2116,7 +2140,7 @@ const listCompleteReport = async (req, res, next) => {
 /** GET /admin/accounts/complete-report/export.xlsx */
 const exportCompleteReportExcel = async (req, res, next) => {
     try {
-        const rows = await fetchCompleteReportRows(req.query);
+        const rows = await fetchCompleteReportRows(req.query, req.user);
         const summary = buildCompleteReportSummary(rows);
         const sheetRows = rows.map((r) => ({
             "Lead ID": r.leadUniqueId,

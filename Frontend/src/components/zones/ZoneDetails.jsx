@@ -7,8 +7,8 @@ export const COMPANY_FIELDS = [
   {
     key: 'name',
     label: 'Display name',
-    placeholder: 'Zone name',
-    helper: 'Defaults to the zone name',
+    placeholder: 'Printed company name',
+    helper: 'Shown on quotation, invoice and boarding pass',
   },
   {
     key: 'gstNumber',
@@ -250,7 +250,13 @@ export function ZoneForm({
 
   return (
     <form id="zone-form" onSubmit={onSubmit} noValidate className="space-y-5">
-      <FormField name="zone-name" label="Zone name" required error={errors.name}>
+      <FormField
+        name="zone-name"
+        label="Zone name"
+        required
+        helper="Shown in the lead zone dropdown"
+        error={errors.name}
+      >
         <input
           id="zone-name"
           className="form-input"

@@ -8,18 +8,28 @@ const Quotation = require("../models/Quotation");
 const { allocateUniqueId } = require("../utils/idSeries");
 const { logLeadActivity } = require("../utils/leadWorkflow");
 const { sendMailWithAttachment, getSmtpConfig } = require("../utils/mailer");
+const { getWhatsAppConfig } = require("../utils/whatsapp");
+const { queueInvoiceWhatsApp } = require("../utils/bookingWhatsApp");
+const { sendInvoiceSms } = require("../utils/bookingSms");
 const { buildInvoiceMessages } = require("../utils/bookingMessages");
 const { buildInvoicePdf } = require("../utils/invoicePdf");
+const { resolveVehicleTypeName } = require("../utils/vehicleTypeName");
 const { TRIP_EXTRAS_FIELDS, pickTripExtras } = require("../utils/tripExtras");
 const { calcTotalDays } = require("../utils/travelDates");
 const {
     getPaymentSummaryData,
 } = require("./bookingWorkflow.controller");
+const { applyLeadIdZoneFilter } = require("../utils/zoneAccess");
 const {
     pickOtherChargeItems,
     sumOtherChargeItems,
     normalizeOtherChargeItems,
 } = require("../utils/otherCharges");
+const {
+    billableCharge,
+    invoiceFeeValue,
+    resolveInclusion,
+} = require("../utils/chargeInclusion");
 
 const findLeadByCode = async (code) => {
     const ref = String(code || "").trim();
@@ -56,7 +66,7 @@ const buildAutoInvoicePayload = async (lead, booking, userId) => {
         {
             path: "quotation",
             select:
-                "baseFare gstPercent gstAmount discount additionalCharges tollCharges parkingCharges otherCharges otherChargeItems grandTotal",
+                "baseFare gstPercent gstAmount discount additionalCharges tollCharges parkingCharges tollInclusion parkingInclusion otherCharges otherChargeItems grandTotal",
         },
     ]);
 
@@ -79,6 +89,8 @@ const buildAutoInvoicePayload = async (lead, booking, userId) => {
     let tollAmt = 0;
     let parkingAmt = 0;
     let otherAmt = 0;
+    let tollInclusion = "INCLUSIVE";
+    let parkingInclusion = "INCLUSIVE";
 
     const bookingTotal = round2(booking.totalAmount || 0);
 
@@ -87,8 +99,10 @@ const buildAutoInvoicePayload = async (lead, booking, userId) => {
         gstPercent = Number(quotation.gstPercent) || 0;
         gstAmount = round2(Number(quotation.gstAmount) > 0 ? quotation.gstAmount : 0);
         discount = round2(Number(quotation.discount) || 0);
-        tollAmt = round2(Number(quotation.tollCharges) || 0);
-        parkingAmt = round2(Number(quotation.parkingCharges) || 0);
+        tollInclusion = resolveInclusion(quotation.tollInclusion, quotation.tollCharges);
+        parkingInclusion = resolveInclusion(quotation.parkingInclusion, quotation.parkingCharges);
+        tollAmt = round2(billableCharge(tollInclusion, quotation.tollCharges));
+        parkingAmt = round2(billableCharge(parkingInclusion, quotation.parkingCharges));
         otherAmt = round2(Number(quotation.otherCharges) || 0);
         const extrasSum = round2(tollAmt + parkingAmt + otherAmt);
         additionalCharges = round2(
@@ -102,13 +116,36 @@ const buildAutoInvoicePayload = async (lead, booking, userId) => {
         }
     }
 
-    // Fallback to lead extras if quotation has no breakdown
-    if (!(tollAmt > 0 || parkingAmt > 0 || otherAmt > 0)) {
-        tollAmt = round2(Number(lead.tollCharges) || 0);
-        parkingAmt = round2(Number(lead.parkingCharges) || 0);
-        otherAmt = round2(Number(lead.otherCharges) || 0);
+    // Prefer live lead extras when present so settlement changes reach the invoice.
+    if (
+        lead &&
+        (lead.tollInclusion ||
+            lead.parkingInclusion ||
+            lead.tollCharges != null ||
+            lead.parkingCharges != null ||
+            !(tollAmt > 0 || parkingAmt > 0 || otherAmt > 0))
+    ) {
+        tollInclusion = resolveInclusion(
+            lead.tollInclusion ?? tollInclusion,
+            lead.tollCharges ?? tollAmt
+        );
+        parkingInclusion = resolveInclusion(
+            lead.parkingInclusion ?? parkingInclusion,
+            lead.parkingCharges ?? parkingAmt
+        );
+        tollAmt = round2(billableCharge(tollInclusion, lead.tollCharges ?? tollAmt));
+        parkingAmt = round2(billableCharge(parkingInclusion, lead.parkingCharges ?? parkingAmt));
+        otherAmt = round2(Number(lead.otherCharges ?? otherAmt) || 0);
         const leadExtras = round2(tollAmt + parkingAmt + otherAmt);
-        if (leadExtras > 0 && !(additionalCharges > 0)) {
+        if (
+            lead.tollInclusion ||
+            lead.parkingInclusion ||
+            lead.tollCharges != null ||
+            lead.parkingCharges != null ||
+            lead.otherCharges != null
+        ) {
+            additionalCharges = leadExtras;
+        } else if (leadExtras > 0 && !(additionalCharges > 0)) {
             additionalCharges = leadExtras;
         }
     }
@@ -178,7 +215,7 @@ const buildAutoInvoicePayload = async (lead, booking, userId) => {
         travelEndDate: booking.travelEndDate || lead.travelEndDate || null,
         pickupAddress: booking.pickupAddress,
         dropAddress: booking.dropAddress,
-        vehicleType: booking.vehicleType || "",
+        vehicleType: await resolveVehicleTypeName(booking.vehicleType),
         vehicleNumber: booking.vehicle?.vehicleNumber || "",
         driverName: booking.driver?.name || "",
         driverPhone: booking.driver?.phone || "",
@@ -189,8 +226,8 @@ const buildAutoInvoicePayload = async (lead, booking, userId) => {
             booking.totalDays || 1
         ),
         journeyFare: baseFare,
-        tollPlaza: tollAmt > 0 ? String(tollAmt) : "Inclusive",
-        parkingFee: parkingAmt > 0 ? String(parkingAmt) : "",
+        tollPlaza: invoiceFeeValue(tollInclusion, tollAmt),
+        parkingFee: invoiceFeeValue(parkingInclusion, parkingAmt),
         nightCharges: 0,
         lineItems,
         subtotal,
@@ -525,6 +562,8 @@ const listAllInvoices = async (req, res, next) => {
             : "createdAt";
         const sortDir = String(order).toLowerCase() === "asc" ? 1 : -1;
 
+        await applyLeadIdZoneFilter(req, filter, "lead");
+
         const [total, rows] = await Promise.all([
             Invoice.countDocuments(filter),
             Invoice.find(filter)
@@ -816,12 +855,33 @@ const sendInvoice = async (req, res, next) => {
                     comm.status = "FAILED";
                     comm.failureReason = "Valid 10-digit mobile required for WhatsApp";
                 } else {
-                    const shareUrl = `https://wa.me/91${phone}?text=${encodeURIComponent(msg)}`;
-                    comm.shareUrl = shareUrl;
-                    comm.status = "SENT";
-                    comm.providerMessageId = "manual_wa_link";
-                    comm.sentAt = new Date();
-                    anySuccess = true;
+                    let waConfigured = false;
+                    try {
+                        const wa = await getWhatsAppConfig();
+                        waConfigured = Boolean(wa.token && wa.phoneNumberId);
+                    } catch {
+                        waConfigured = false;
+                    }
+                    if (!waConfigured) {
+                        comm.status = "FAILED";
+                        comm.failureReason = "WhatsApp is not configured";
+                    } else {
+                        const queued = await queueInvoiceWhatsApp(invoice, {
+                            leadId: lead._id,
+                            userId: req.user?._id,
+                            mobile: phone,
+                        });
+                        if (queued.queued) {
+                            comm.status = "SENT";
+                            comm.providerMessageId = queued.jobId || "queued";
+                            comm.message = "Invoice WhatsApp queued with PDF";
+                            comm.sentAt = new Date();
+                            anySuccess = true;
+                        } else {
+                            comm.status = "FAILED";
+                            comm.failureReason = queued.reason || "Invoice WhatsApp was not queued";
+                        }
+                    }
                 }
             } else if (channel === "SMS") {
                 const phone = String(
@@ -836,22 +896,20 @@ const sendInvoice = async (req, res, next) => {
                     comm.status = "FAILED";
                     comm.failureReason = "Valid 10-digit mobile required for SMS";
                 } else {
-                    const shareUrl = `sms:+91${phone}?body=${encodeURIComponent(msg)}`;
-                    comm.shareUrl = shareUrl;
-                    if (!process.env.SMS_API_KEY && !process.env.SMS_PROVIDER_URL) {
+                    const queued = await sendInvoiceSms(invoice, {
+                        leadId: lead._id,
+                        userId: req.user?._id,
+                        mobile: phone,
+                    });
+                    if (queued.queued) {
                         comm.status = "SENT";
-                        comm.providerMessageId = "manual_sms_link";
-                        comm.failureReason =
-                            "SMS gateway not configured — use share link";
+                        comm.providerMessageId = queued.jobId || "queued";
+                        comm.message = "Invoice SMS queued";
                         comm.sentAt = new Date();
                         anySuccess = true;
                     } else {
-                        comm.status = "SENT";
-                        comm.providerMessageId = "manual_sms_link";
-                        comm.failureReason =
-                            "SMS adapter not connected — use share link";
-                        comm.sentAt = new Date();
-                        anySuccess = true;
+                        comm.status = "FAILED";
+                        comm.failureReason = queued.reason || "Invoice SMS was not queued";
                     }
                 }
             }
@@ -984,9 +1042,17 @@ const hydrateInvoiceAmounts = async (invoice, lead) => {
             dirty = true;
         }
     }
-    if (!(String(invoice.parkingFee || "").trim()) && payload.parkingFee) {
-        invoice.parkingFee = payload.parkingFee;
-        dirty = true;
+    if (
+        !(String(invoice.parkingFee || "").trim()) ||
+        String(invoice.parkingFee).toLowerCase() === "inclusive"
+    ) {
+        if (payload.parkingFee && String(payload.parkingFee).toLowerCase() !== "inclusive") {
+            invoice.parkingFee = payload.parkingFee;
+            dirty = true;
+        } else if (!(String(invoice.parkingFee || "").trim())) {
+            invoice.parkingFee = payload.parkingFee || "Inclusive";
+            dirty = true;
+        }
     }
     if (
         (!invoice.otherChargeItems || !invoice.otherChargeItems.length) &&
@@ -995,6 +1061,14 @@ const hydrateInvoiceAmounts = async (invoice, lead) => {
         invoice.otherChargeItems = payload.otherChargeItems;
         dirty = true;
     }
+
+    invoice.amountPaid = payload.amountPaid;
+    invoice.amountDue = payload.amountDue;
+    invoice.paymentSnapshot = payload.paymentSnapshot || [];
+    invoice.vehicleType = await resolveVehicleTypeName(
+        payload.vehicleType || invoice.vehicleType
+    );
+    dirty = true;
 
     if (dirty) {
         invoice.amountDue = Math.max(

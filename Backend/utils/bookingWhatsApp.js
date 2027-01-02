@@ -123,6 +123,52 @@ const queueTripCancelledWhatsApp = async ({ lead, booking, driver, userId }) => 
     });
 };
 
+const queueInvoiceWhatsApp = async (invoice, { leadId, userId, mobile } = {}) => {
+    const config = await getWhatsAppConfig();
+    if (!config.templates.invoice) {
+        return { queued: false, sent: false, reason: "Invoice WhatsApp template is not configured in API Keys" };
+    }
+    const amount = Number(invoice?.amountDue ?? invoice?.grandTotal);
+    return queueWhatsApp({
+        leadId: leadId || invoice?.lead,
+        userId,
+        title: "Invoice WhatsApp",
+        templateKey: "invoice",
+        templateName: config.templates.invoice,
+        mobile: mobile || invoice?.customerPhone,
+        parameters: {
+            customer_name: invoice?.customerName,
+            invoice_no: invoice?.uniqueId || invoice?.code,
+            payable_amount: Number.isFinite(amount) ? String(Math.round(amount)) : "0",
+        },
+        document: {
+            kind: "invoice",
+            invoiceId: String(invoice?._id || ""),
+            filename: `${invoice?.uniqueId || invoice?.code || "invoice"}.pdf`,
+        },
+    });
+};
+
+const queuePaymentWhatsApp = async ({ lead, amount, shortUrl, userId, mobile } = {}) => {
+    const config = await getWhatsAppConfig();
+    if (!config.templates.payment) {
+        return { queued: false, sent: false, reason: "Payment WhatsApp template is not configured in API Keys" };
+    }
+    return queueWhatsApp({
+        leadId: lead?._id,
+        userId,
+        title: "Payment WhatsApp",
+        templateKey: "payment",
+        templateName: config.templates.payment,
+        mobile: mobile || lead?.phone,
+        parameters: {
+            customer_name: lead?.name,
+            payable_amount: Number.isFinite(Number(amount)) ? String(Math.round(Number(amount))) : "0",
+            payment_link: shortUrl || "",
+        },
+    });
+};
+
 const queueTripCompletedWhatsApp = async ({ lead, booking, userId }) => {
     const config = await getWhatsAppConfig();
     const amount = Number(booking?.totalAmount);
@@ -149,4 +195,6 @@ module.exports = {
     queueBookingCancelledWhatsApp,
     queueTripCancelledWhatsApp,
     queueTripCompletedWhatsApp,
+    queueInvoiceWhatsApp,
+    queuePaymentWhatsApp,
 };

@@ -17,6 +17,7 @@ function toQuery(params = {}) {
 export function buildStaffFormData({
   name,
   email,
+  username,
   phone,
   password,
   department,
@@ -32,6 +33,7 @@ export function buildStaffFormData({
 
   if (name != null) fd.append('name', name)
   if (email != null) fd.append('email', email)
+  if (username != null) fd.append('username', username)
   if (phone != null) fd.append('phone', phone)
   if (password) fd.append('password', password)
   if (department) fd.append('department', department)
@@ -71,6 +73,9 @@ export const updateStaff = (id, payload) => {
   const body = payload instanceof FormData ? payload : buildStaffFormData(payload)
   return apiRequest(`/admin/staff/${id}`, { method: 'PATCH', body })
 }
+
+export const changeStaffStatus = (id, status) =>
+  apiRequest(`/admin/staff/${id}/status`, { method: 'PATCH', body: { status } })
 
 export const deleteStaff = (id) =>
   apiRequest(`/admin/staff/${id}`, { method: 'DELETE' })

@@ -42,6 +42,9 @@ export default function MyProfile() {
               <span className="break-all">{user?.email || '—'}</span>
             </p>
             <p className="flex items-center gap-2 text-text-secondary">
+              Username: {user?.username || '—'}
+            </p>
+            <p className="flex items-center gap-2 text-text-secondary">
               <Phone size={13} className="shrink-0 text-primary" />
               {user?.phone || '—'}
             </p>
@@ -62,6 +65,7 @@ export default function MyProfile() {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[13px]">
               {[
                 ['Name', user?.name],
+                ['Username', user?.username],
                 ['Email', user?.email],
                 ['Phone', user?.phone],
                 ['Department', user?.department?.name],

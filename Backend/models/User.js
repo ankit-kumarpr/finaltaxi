@@ -39,6 +39,14 @@ const userSchema = new odm.Schema(
             uppercase: true,
         },
         email: { type: String, required: true, unique: true, lowercase: true },
+        username: {
+            type: String,
+            unique: true,
+            sparse: true,
+            lowercase: true,
+            trim: true,
+            default: null,
+        },
         phone: { type: String, required: true, unique: true },
         password: { type: String, required: true, select: false },
         userType: {
@@ -86,6 +94,9 @@ const userSchema = new odm.Schema(
             default: [],
         },
         refreshToken: { type: String, select: false },
+        /** Previous refresh hash — accepted briefly after rotation so reloads/races do not log users out */
+        previousRefreshToken: { type: String, select: false },
+        refreshTokenRotatedAt: { type: Date, default: null, select: false },
         /** Bumped on logout / password change — invalidates outstanding access JWTs */
         tokenVersion: { type: Number, default: 0 },
         loginFailedAttempts: { type: Number, default: 0 },

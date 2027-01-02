@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { Search, Bell, Menu, ChevronDown, User, Settings, LogOut, CheckCheck } from 'lucide-react'
 import { useAuth } from '../../context/AuthContext'
 import { useNotifications } from '../../context/NotificationContext'
+import { canAccessNavItem } from '../../auth/permissions'
+import { getHomePath, getRouteAccess } from '../../config/navigation'
 import Avatar from '../ui/Avatar'
 
 function timeAgo(iso) {
@@ -57,22 +59,32 @@ export default function Header({ onMenuClick, collapsed }) {
     .sort((a, b) => Number(!a.read) - Number(!b.read))
     .slice(0, 5)
 
+  const goIfAllowed = (path) => {
+    const access = getRouteAccess(path)
+    if (user?.isSuperAdmin || canAccessNavItem(user, access)) {
+      navigate(path)
+      return true
+    }
+    return false
+  }
+
   const handleSearch = (e) => {
     e.preventDefault()
     if (!search.trim()) return
     const q = search.toLowerCase()
-    if (q.includes('employee') || q.includes('staff')) navigate('/employees')
-    else if (q.includes('department')) navigate('/departments')
-    else if (q.includes('designation')) navigate('/designations')
-    else if (q.includes('lead') || q.includes('book')) navigate('/leads')
-    else if (q.includes('customer') || q.includes('cust')) navigate('/customers')
-    else if (q.includes('driver')) navigate('/drivers')
-    else if (q.includes('trip')) navigate('/trip-types')
-    else if (q.includes('invoice')) navigate('/invoices')
-    else if (q.includes('payment') || q.includes('account')) navigate('/payments')
-    else if (q.includes('vendor')) navigate('/vendors')
-    else if (q.includes('vehicle')) navigate('/vehicles')
-    else navigate('/leads')
+    let target = '/leads'
+    if (q.includes('employee') || q.includes('staff')) target = '/employees'
+    else if (q.includes('department')) target = '/departments'
+    else if (q.includes('designation')) target = '/designations'
+    else if (q.includes('lead') || q.includes('book')) target = '/leads'
+    else if (q.includes('customer') || q.includes('cust')) target = '/customers'
+    else if (q.includes('driver')) target = '/drivers'
+    else if (q.includes('trip')) target = '/trip-types'
+    else if (q.includes('invoice')) target = '/invoices'
+    else if (q.includes('payment') || q.includes('account')) target = '/payments'
+    else if (q.includes('vendor')) target = '/vendors'
+    else if (q.includes('vehicle')) target = '/vehicles'
+    if (!goIfAllowed(target)) navigate(getHomePath(user))
     setSearch('')
   }
 

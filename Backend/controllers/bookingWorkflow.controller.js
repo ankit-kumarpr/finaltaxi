@@ -15,7 +15,15 @@ const {
 const { uploadFile, isCloudinaryConfigured } = require("../config/cloudinary");
 const { removeLocalFile } = require("../config/upload");
 const { PAID_TO, PAYMENT_METHODS } = require("../models/PaymentRecord");
-const { round2, computePaymentPlan } = require("../utils/paymentPlan");
+const {
+    round2,
+    computePaymentPlan,
+    resolveCustomerTypeByPhone,
+    assertCreateLeadPaymentMode,
+    isCreateLeadPaymentFlag,
+} = require("../utils/paymentPlan");
+const { userHasPermission } = require("../utils/resolvePermissions");
+const { resolveVehicleTypeName } = require("../utils/vehicleTypeName");
 const {
     getRazorpayInstance,
     verifyPaymentSignature,
@@ -33,11 +41,13 @@ const {
     sendBookingConfirmationSms,
     sendDriverDetailsSms,
     sendCustomerDetailsSms,
+    sendPaymentSms,
 } = require("../utils/bookingSms");
 const {
     queueBookingConfirmedWhatsApp,
     queueDriverDetailsWhatsApp,
     queueTripCompletedWhatsApp,
+    queuePaymentWhatsApp,
 } = require("../utils/bookingWhatsApp");
 const { loadTripExtras } = require("../utils/tripExtras");
 const { calcTotalDays } = require("../utils/travelDates");
@@ -45,6 +55,12 @@ const {
     applyOtherChargesFromBody,
     pickOtherChargeItems,
 } = require("../utils/otherCharges");
+const {
+    applyLeadChargeFields,
+    billableCharge,
+    publicChargeFields,
+    resolveInclusion,
+} = require("../utils/chargeInclusion");
 const { postFromPayment } = require("../services/ledger.service");
 const { notifyAdmins } = require("../services/notification.service");
 const {
@@ -107,8 +123,8 @@ const resolveFareBaseExGst = async (booking) => {
 /** Sum toll + parking + other (driver settlement add-ons from lead extras). */
 const sumExtraCharges = (src = {}) =>
     round2(
-        (Number(src.tollCharges) || 0) +
-            (Number(src.parkingCharges) || 0) +
+        billableCharge(src.tollInclusion, src.tollCharges) +
+            billableCharge(src.parkingInclusion, src.parkingCharges) +
             (Number(src.otherCharges) || 0)
     );
 
@@ -118,7 +134,7 @@ const syncBookingCompleteFare = async (lead, booking) => {
     let quote = null;
     if (lead.acceptedQuotation) {
         quote = await Quotation.findById(lead.acceptedQuotation)
-            .select("baseFare gstPercent discount")
+            .select("baseFare gstPercent discount tollCharges parkingCharges tollInclusion parkingInclusion otherCharges otherChargeItems")
             .lean();
     }
     const baseFare =
@@ -133,6 +149,8 @@ const syncBookingCompleteFare = async (lead, booking) => {
         discount: quote?.discount ?? 0,
         tollCharges: lead.tollCharges,
         parkingCharges: lead.parkingCharges,
+        tollInclusion: lead.tollInclusion,
+        parkingInclusion: lead.parkingInclusion,
         otherCharges: lead.otherCharges,
     });
     const next = round2(totals.grandTotal);
@@ -153,6 +171,35 @@ const syncBookingCompleteFare = async (lead, booking) => {
         }
     }
     return totals;
+};
+
+const syncAcceptedQuotationExtras = async (lead) => {
+    if (!lead?.acceptedQuotation) return null;
+    const quote = await Quotation.findById(lead.acceptedQuotation);
+    if (!quote) return null;
+    const charges = publicChargeFields(lead);
+    quote.tollCharges = charges.tollCharges;
+    quote.parkingCharges = charges.parkingCharges;
+    quote.tollInclusion = charges.tollInclusion;
+    quote.parkingInclusion = charges.parkingInclusion;
+    quote.otherCharges = Number(lead.otherCharges) || 0;
+    quote.otherChargeItems = pickOtherChargeItems(lead);
+    const totals = calcQuotationTotals({
+        baseFare: quote.baseFare,
+        gstPercent: quote.gstPercent,
+        discount: quote.discount,
+        tollCharges: quote.tollCharges,
+        parkingCharges: quote.parkingCharges,
+        tollInclusion: quote.tollInclusion,
+        parkingInclusion: quote.parkingInclusion,
+        otherCharges: quote.otherCharges,
+    });
+    quote.gstAmount = totals.gstAmount;
+    quote.additionalCharges = totals.additionalCharges;
+    quote.grandTotal = totals.grandTotal;
+    quote.pdf = {};
+    await quote.save();
+    return quote;
 };
 
 /**
@@ -190,11 +237,17 @@ const applyDriverFareFields = (booking, body = {}, fareBaseExGst = null, extrasS
 const applyLeadExtraCharges = (lead, body = {}) => {
     if (!lead || !body || typeof body !== "object") return false;
     let changed = false;
-    for (const key of ["tollCharges", "parkingCharges"]) {
-        if (body[key] === undefined) continue;
-        const p = parseOptionalMoneyField(body[key], key);
-        if (p.skip) continue;
-        lead[key] = p.value;
+    if (
+        body.tollCharges !== undefined ||
+        body.parkingCharges !== undefined ||
+        body.tollInclusion !== undefined ||
+        body.parkingInclusion !== undefined
+    ) {
+        applyLeadChargeFields(lead, body, lead);
+        lead.tollInclusion = resolveInclusion(lead.tollInclusion, lead.tollCharges);
+        lead.parkingInclusion = resolveInclusion(lead.parkingInclusion, lead.parkingCharges);
+        if (lead.tollInclusion === "INCLUSIVE") lead.tollCharges = 0;
+        if (lead.parkingInclusion === "INCLUSIVE") lead.parkingCharges = 0;
         changed = true;
     }
     if (body.otherChargeItems !== undefined || body.otherCharges !== undefined) {
@@ -272,7 +325,7 @@ const toPublicPaymentRecord = (r) => {
 
 const canEditPaymentRecord = (user, record) => {
     if (!user || !record || record.isVoid) return false;
-    if (user.isSuperAdmin || String(user.role || "").toUpperCase() === "ADMIN") {
+    if (user.isSuperAdmin || userHasPermission(user.permissions, "accounts.lock")) {
         return true;
     }
     const createdAt = record.createdAt ? new Date(record.createdAt).getTime() : 0;
@@ -403,6 +456,11 @@ const approveCustomer = async (req, res, next) => {
         lead.customerApprovedAt = new Date();
         lead.customerApprovedBy = req.user?._id || null;
         lead.acceptedQuotation = quotation._id;
+        const approvedCharges = publicChargeFields(quotation);
+        lead.tollCharges = approvedCharges.tollCharges;
+        lead.parkingCharges = approvedCharges.parkingCharges;
+        lead.tollInclusion = approvedCharges.tollInclusion;
+        lead.parkingInclusion = approvedCharges.parkingInclusion;
 
         const prevStatus = lead.status;
         if (prevStatus !== "QUOTATION_ACCEPTED" && prevStatus !== "UNASSIGNED") {
@@ -446,6 +504,7 @@ const saveFinalTripDetails = async (req, res, next) => {
     try {
         const lead = await findLeadByCode(req.params.code);
         if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+        await lead.populate("vehicleCategory", "name");
         if (!lead.customerApproved) {
             return res.status(400).json({
                 success: false,
@@ -488,7 +547,10 @@ const saveFinalTripDetails = async (req, res, next) => {
             travelEndDate,
             pickupTime: String(body.pickupTime || lead.travelTime || "").trim(),
             travelType: String(body.travelType || "").trim(),
-            vehicleType: String(body.vehicleType || "").trim(),
+            vehicleType: await resolveVehicleTypeName(
+                body.vehicleType,
+                lead.vehicleCategory?.name || ""
+            ),
             totalDays: calcTotalDays(
                 travelDate,
                 travelEndDate,
@@ -601,6 +663,11 @@ const configurePayment = async (req, res, next) => {
         const quotation = await Quotation.findById(lead.acceptedQuotation);
         if (!quotation) {
             return res.status(400).json({ success: false, message: "Accepted quotation missing" });
+        }
+
+        if (isCreateLeadPaymentFlag(req.body?.createLeadPayment)) {
+            const customerType = await resolveCustomerTypeByPhone(lead.phone);
+            assertCreateLeadPaymentMode(customerType, req.body?.paymentMode);
         }
 
         const plan = computePaymentPlan(quotation.grandTotal, req.body || {});
@@ -1581,7 +1648,10 @@ const assignFleet = async (req, res, next) => {
         const extrasSum = sumExtraCharges(lead);
         const fareBaseExGst = await resolveFareBaseExGst(booking);
         applyDriverFareFields(booking, req.body || {}, fareBaseExGst, extrasSum);
-        if (extrasChanged) await syncBookingCompleteFare(lead, booking);
+        if (extrasChanged) {
+            await syncBookingCompleteFare(lead, booking);
+            await syncAcceptedQuotationExtras(lead);
+        }
         await booking.save();
         if (extrasChanged) await lead.save();
 
@@ -1881,6 +1951,8 @@ const getBookingForLead = async (req, res, next) => {
                 payments,
                 tollCharges: lead.tollCharges ?? null,
                 parkingCharges: lead.parkingCharges ?? null,
+                tollInclusion: resolveInclusion(lead.tollInclusion, lead.tollCharges),
+                parkingInclusion: resolveInclusion(lead.parkingInclusion, lead.parkingCharges),
                 otherCharges: lead.otherCharges ?? null,
                 otherChargeItems: pickOtherChargeItems(lead),
                 extrasSum: sumExtraCharges(lead),
@@ -2074,21 +2146,60 @@ const sendPaymentQr = async (req, res, next) => {
         const lead = await findLeadByCode(req.params.code);
         if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
         if (!lead.paymentConfig) {
-            return res.status(400).json({
-                success: false,
-                message: "Configure payment mode before sending payment QR",
-            });
+            if (lead.booking) {
+                lead.paymentConfig = {
+                    paymentMode: "COMPANY",
+                    collectionType: "FULL",
+                    advancePercent: 100,
+                    companyPercent: 100,
+                    driverPercent: 0,
+                    companyCollectionType: "FULL",
+                    driverCollectionType: "FULL",
+                };
+                await lead.save();
+            } else {
+                return res.status(400).json({
+                    success: false,
+                    message: "Configure payment mode before sending payment QR",
+                });
+            }
+        }
+        if (isCreateLeadPaymentFlag(req.body?.createLeadPayment)) {
+            const customerType = await resolveCustomerTypeByPhone(lead.phone);
+            assertCreateLeadPaymentMode(
+                customerType,
+                req.body?.paidTo || lead.paymentConfig.paymentMode
+            );
+            assertCreateLeadPaymentMode(customerType, lead.paymentConfig.paymentMode);
         }
 
+        const summaryBefore = await getPaymentSummaryData(lead);
+        const remainingDue = round2(Math.max(0, Number(summaryBefore.totalPending) || 0));
         const amountInr = round2(
             req.body?.amount != null
                 ? req.body.amount
-                : lead.paymentConfig.requiredAdvance || lead.paymentConfig.totalAmount
+                : remainingDue >= 1
+                  ? remainingDue
+                  : lead.paymentConfig.requiredAdvance || lead.paymentConfig.totalAmount
         );
         if (!(amountInr >= 1)) {
             return res.status(400).json({
                 success: false,
                 message: "Amount must be at least ₹1 to send payment QR",
+            });
+        }
+        if (remainingDue > 0 && amountInr > remainingDue + 0.01) {
+            return res.status(400).json({
+                success: false,
+                message: `QR amount cannot exceed remaining ₹${remainingDue}`,
+                data: { remaining: remainingDue, attempted: amountInr },
+            });
+        }
+        if (summaryBefore.totalAmount > 0 && remainingDue < 1) {
+            return res.status(400).json({
+                success: false,
+                message: "No remaining payment on this lead",
+                data: summaryBefore,
             });
         }
 
@@ -2102,15 +2213,27 @@ const sendPaymentQr = async (req, res, next) => {
         if (lead.paymentRequest?.paymentLinkId && lead.paymentRequest.status !== "PAID") {
             const synced = await syncPaymentRequestFromRazorpay(lead, req.user?._id);
             if (synced.paymentRequest?.status === "PAID") {
-                return res.status(200).json({
-                    success: true,
-                    data: synced,
-                    message: "Payment already received",
-                });
+                const afterPay = await getPaymentSummaryData(lead);
+                if ((Number(afterPay.totalPending) || 0) < 1) {
+                    return res.status(200).json({
+                        success: true,
+                        data: synced,
+                        message: "Payment already received",
+                    });
+                }
             }
         }
 
         const { instance } = await getRazorpayInstance();
+        const previousLinkId = String(lead.paymentRequest?.paymentLinkId || "").trim();
+        const previousStatus = String(lead.paymentRequest?.status || "").toUpperCase();
+        if (previousLinkId && previousStatus === "PENDING") {
+            try {
+                await instance.paymentLink.cancel(previousLinkId);
+            } catch {
+                /* old link may already be paid, expired, or cancelled */
+            }
+        }
         const expireBy = Math.floor(Date.now() / 1000) + 2 * 24 * 60 * 60;
         const phone = String(lead.phone || "").replace(/\D/g, "").slice(-10);
         const link = await instance.paymentLink.create({
@@ -2199,9 +2322,35 @@ const sendPaymentQr = async (req, res, next) => {
 
         if (phone.length === 10) {
             channels.whatsapp.shareUrl = `https://wa.me/91${phone}?text=${encodeURIComponent(textMsg)}`;
-            channels.whatsapp.sent = true;
             channels.sms.shareUrl = `sms:+91${phone}?body=${encodeURIComponent(textMsg)}`;
-            channels.sms.sent = true;
+            try {
+                const wa = await queuePaymentWhatsApp({
+                    lead,
+                    amount: amountInr,
+                    shortUrl,
+                    userId: req.user?._id,
+                    mobile: phone,
+                });
+                channels.whatsapp.queued = Boolean(wa.queued);
+                channels.whatsapp.sent = Boolean(wa.queued);
+                channels.whatsapp.reason = wa.queued ? "" : wa.reason || "Payment WhatsApp was not queued";
+            } catch (waErr) {
+                channels.whatsapp.reason = waErr.message || "Payment WhatsApp failed";
+            }
+            try {
+                const sms = await sendPaymentSms({
+                    lead,
+                    amount: amountInr,
+                    shortUrl,
+                    userId: req.user?._id,
+                    mobile: phone,
+                });
+                channels.sms.queued = Boolean(sms.queued);
+                channels.sms.sent = Boolean(sms.queued);
+                channels.sms.reason = sms.queued ? "" : sms.reason || "Payment SMS was not queued";
+            } catch (smsErr) {
+                channels.sms.reason = smsErr.message || "Payment SMS failed";
+            }
         } else {
             channels.whatsapp.reason = "Valid 10-digit mobile required";
             channels.sms.reason = "Valid 10-digit mobile required";
@@ -2284,6 +2433,18 @@ const createRazorpayOrder = async (req, res, next) => {
         const lead = await findLeadByCode(req.params.code);
         if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
 
+        if (isCreateLeadPaymentFlag(req.body?.createLeadPayment)) {
+            const customerType = await resolveCustomerTypeByPhone(lead.phone);
+            const mode =
+                req.body?.paymentConfig?.paymentMode ||
+                lead.paymentConfig?.paymentMode ||
+                req.body?.paidTo;
+            assertCreateLeadPaymentMode(customerType, mode);
+            if (req.body?.paidTo) {
+                assertCreateLeadPaymentMode(customerType, req.body.paidTo);
+            }
+        }
+
         if (!lead.paymentConfig) {
             let total = 0;
             if (lead.acceptedQuotation) {
@@ -2299,10 +2460,7 @@ const createRazorpayOrder = async (req, res, next) => {
             if (!(total > 0)) {
                 const tripBase = Number(lead.tripPrice) || 0;
                 const gstP = Number(lead.gstPercent) || 0;
-                const extras =
-                    (Number(lead.tollCharges) || 0) +
-                    (Number(lead.parkingCharges) || 0) +
-                    (Number(lead.otherCharges) || 0);
+                const extras = sumExtraCharges(lead);
                 total = round2(tripBase + round2((tripBase * gstP) / 100) + extras);
             }
             if (!(total > 0)) {
@@ -2457,6 +2615,14 @@ const verifyRazorpayPayment = async (req, res, next) => {
                 success: false,
                 message: "Configure payment mode before recording Razorpay payment",
             });
+        }
+
+        if (isCreateLeadPaymentFlag(req.body?.createLeadPayment)) {
+            const customerType = await resolveCustomerTypeByPhone(lead.phone);
+            assertCreateLeadPaymentMode(customerType, lead.paymentConfig.paymentMode);
+            if (req.body?.paidTo) {
+                assertCreateLeadPaymentMode(customerType, req.body.paidTo);
+            }
         }
 
         const paidTo = String(
@@ -2722,6 +2888,8 @@ const updateFleetDriverFare = async (req, res, next) => {
         const hasExtrasPatch =
             body.tollCharges !== undefined ||
             body.parkingCharges !== undefined ||
+            body.tollInclusion !== undefined ||
+            body.parkingInclusion !== undefined ||
             body.otherCharges !== undefined ||
             body.otherChargeItems !== undefined;
 
@@ -2755,7 +2923,10 @@ const updateFleetDriverFare = async (req, res, next) => {
         }
 
         const extrasChanged = applyLeadExtraCharges(lead, body);
-        if (extrasChanged) await lead.save();
+        if (extrasChanged) {
+            await lead.save();
+            await syncAcceptedQuotationExtras(lead);
+        }
 
         const extrasSum = sumExtraCharges(lead);
         const fareBaseExGst = await resolveFareBaseExGst(booking);
@@ -2806,6 +2977,8 @@ const updateFleetDriverFare = async (req, res, next) => {
                 },
                 tollCharges: lead.tollCharges,
                 parkingCharges: lead.parkingCharges,
+                tollInclusion: resolveInclusion(lead.tollInclusion, lead.tollCharges),
+                parkingInclusion: resolveInclusion(lead.parkingInclusion, lead.parkingCharges),
                 otherCharges: lead.otherCharges,
                 otherChargeItems: pickOtherChargeItems(lead),
                 extrasSum,

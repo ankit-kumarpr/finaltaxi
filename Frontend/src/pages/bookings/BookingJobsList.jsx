@@ -13,6 +13,7 @@ import Modal from '../../components/ui/Modal'
 import FormField from '../../components/ui/FormField'
 import ConfirmationDialog from '../../components/ui/ConfirmationDialog'
 import BookingRowDetailsModal from '../../components/ui/BookingRowDetailsModal'
+import TableLocations from '../../components/ui/TableLocations'
 import DriverFareFields, {
   driverFareBodyFromForm,
   driverFareDeficit,
@@ -24,6 +25,7 @@ import DriverFareFields, {
   resolveBookingTotalFare,
 } from '../../components/ui/DriverFareFields'
 import { hydrateOtherChargeItems } from '../../utils/otherCharges'
+import { billableCharge, resolveInclusion } from '../../utils/chargeInclusion'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { useListQuery } from '../../hooks/useListQuery'
@@ -37,7 +39,8 @@ import { listVendors } from '../../api/vendors'
 import { listDrivers } from '../../api/drivers'
 import { listVehicles } from '../../api/vehicles'
 import CustomerTypeBadge, { customerTypeLabel } from '../../components/ui/CustomerTypeBadge'
-import { formatCurrency, formatDate, formatTravelRange } from '../../utils/format'
+import { formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 const ASSIGNED_STATUS_CSV = 'ASSIGNED,TRIP_STARTED'
 const OTHER_VENDOR = '__other__'
@@ -97,17 +100,19 @@ export default function BookingJobsList({ mode }) {
     driverAdvancePaid: '',
     tollCharges: '',
     parkingCharges: '',
+    tollInclusion: 'INCLUSIVE',
+    parkingInclusion: 'INCLUSIVE',
     otherCharges: '',
     otherChargeItems: [],
     notifyEmail: true,
     notifyWhatsApp: true,
     notifySms: true,
+    changeReason: '',
   })
 
-  const canAssign = can('leads.bookings_confirm') || can('leads.edit') || can('leads.view')
-  const canCompleteTrip =
-    can('leads.bookings_complete') || can('leads.bookings_confirm') || can('leads.edit')
-  const canCreateInvoice = can('invoices.create') || can('leads.edit')
+  const canAssign = can('leads.assign')
+  const canCompleteTrip = can('leads.bookings_complete')
+  const canCreateInvoice = can('invoices.create')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -191,11 +196,14 @@ export default function BookingJobsList({ mode }) {
       driverAdvancePaid: moneyToInput(row.booking?.driverAdvancePaid),
       tollCharges: moneyToInput(row.tollCharges),
       parkingCharges: moneyToInput(row.parkingCharges),
+      tollInclusion: resolveInclusion(row.tollInclusion, row.tollCharges),
+      parkingInclusion: resolveInclusion(row.parkingInclusion, row.parkingCharges),
       otherCharges: moneyToInput(row.otherCharges),
       otherChargeItems: hydrateOtherChargeItems(row.otherChargeItems, row.otherCharges),
       notifyEmail: true,
       notifyWhatsApp: true,
       notifySms: true,
+      changeReason: '',
     })
     try {
       const [v, d, veh] = await Promise.all([
@@ -213,10 +221,17 @@ export default function BookingJobsList({ mode }) {
     }
   }
 
+  const isFleetReassign = Boolean(assignTarget?.booking?.driver)
+  const changeReason = String(assignForm.changeReason || '').trim()
+
   const submitAssign = () => {
     if (!assignTarget) return
     if (!assignForm.vendor || !assignForm.driver || !assignForm.vehicle) {
       addToast('Vendor, driver and vehicle required', 'warning')
+      return
+    }
+    if (isFleetReassign && changeReason.length < 3) {
+      addToast('Enter a reason to change fleet after assignment', 'warning')
       return
     }
     const totalFare = resolveBookingTotalFare(assignTarget)
@@ -227,12 +242,13 @@ export default function BookingJobsList({ mode }) {
           vendor: assignForm.vendor === OTHER_VENDOR ? 'other' : assignForm.vendor,
           driver: assignForm.driver,
           vehicle: assignForm.vehicle,
+          changeReason: isFleetReassign ? changeReason : undefined,
           ...driverFareBodyFromForm(assignForm),
           notifyEmail: assignForm.notifyEmail,
           notifyWhatsApp: assignForm.notifyWhatsApp,
           notifySms: assignForm.notifySms,
         })
-        addToast('Fleet assigned', 'success')
+        addToast(isFleetReassign ? 'Fleet changed' : 'Fleet assigned', 'success')
         setAssignTarget(null)
         load()
       } catch (err) {
@@ -448,22 +464,16 @@ export default function BookingJobsList({ mode }) {
                         )}
                       </td>
                       <td className="px-2 py-2 text-[11px] whitespace-nowrap">
-                        <p title={formatTravelRange(r.travelDate, r.travelEndDate)}>
-                          {formatTravelRange(r.travelDate, r.travelEndDate)}
-                        </p>
-                        {r.travelTime ? (
-                          <p className="text-[10px] text-text-secondary">{r.travelTime}</p>
-                        ) : null}
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.travelTime}
+                        />
                         <TripExtrasHint lead={r} />
                       </td>
                       <td className="px-2 py-2 text-[11px] min-w-0">
-                        <p className="truncate" title={r.pickupLocation}>
-                          {r.pickupLocation || '—'}
-                        </p>
+                        <TableLocations pickup={r.pickupLocation} drop={r.dropLocation} />
                         <StoppagesHint items={r.stoppages} />
-                        <p className="truncate text-text-secondary" title={r.dropLocation}>
-                          → {r.dropLocation || '—'}
-                        </p>
                         <ZoneHint value={r.zone?.name} />
                       </td>
                       <td className="px-2 py-2 overflow-hidden align-middle">
@@ -490,8 +500,8 @@ export default function BookingJobsList({ mode }) {
                       {isCompleted ? (
                         <td className="px-2 py-2 text-[11px] min-w-0">
                           {r.booking?.driverFare != null ||
-                          Number(r.tollCharges) > 0 ||
-                          Number(r.parkingCharges) > 0 ||
+                          billableCharge(r.tollInclusion, r.tollCharges) > 0 ||
+                          billableCharge(r.parkingInclusion, r.parkingCharges) > 0 ||
                           Number(r.otherCharges) > 0 ? (
                             <>
                               <p className="font-medium truncate">
@@ -630,7 +640,7 @@ export default function BookingJobsList({ mode }) {
       <Modal
         open={Boolean(assignTarget)}
         onClose={() => !assignBusy && setAssignTarget(null)}
-        title={`Assign fleet — ${assignTarget?.uniqueId || assignTarget?.name || ''}`}
+        title={`${isFleetReassign ? 'Change fleet' : 'Assign fleet'} — ${assignTarget?.uniqueId || assignTarget?.name || ''}`}
         size="lg"
         footer={
           <>
@@ -646,11 +656,15 @@ export default function BookingJobsList({ mode }) {
               type="button"
               className="btn btn-primary"
               disabled={
-                assignBusy || !assignForm.vendor || !assignForm.driver || !assignForm.vehicle
+                assignBusy ||
+                !assignForm.vendor ||
+                !assignForm.driver ||
+                !assignForm.vehicle ||
+                (isFleetReassign && changeReason.length < 3)
               }
               onClick={submitAssign}
             >
-              {assignBusy ? 'Saving…' : 'Assign & notify'}
+              {assignBusy ? 'Saving…' : isFleetReassign ? 'Change & notify' : 'Assign & notify'}
             </button>
           </>
         }
@@ -659,9 +673,17 @@ export default function BookingJobsList({ mode }) {
           <p className="text-[12px] text-text-secondary">
             {assignTarget?.name}
             {assignTarget?.phone ? ` · ${assignTarget.phone}` : ''}
-            {assignTarget?.travelDate
-              ? ` · ${formatTravelRange(assignTarget.travelDate, assignTarget.travelEndDate)}`
-              : ''}
+            {assignTarget?.travelDate ? (
+              <>
+                {' · '}
+                <BookingDateTime
+                  date={assignTarget.travelDate}
+                  endDate={assignTarget.travelEndDate}
+                  time={assignTarget.travelTime}
+                  className="align-middle"
+                />
+              </>
+            ) : null}
           </p>
           <TripExtrasSummary lead={assignTarget} />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -739,6 +761,22 @@ export default function BookingJobsList({ mode }) {
               </select>
             </FormField>
           </div>
+          {isFleetReassign ? (
+            <FormField
+              label="Reason for change"
+              required
+              helper="Mandatory when changing fleet after assignment"
+            >
+              <input
+                className="form-input"
+                value={assignForm.changeReason}
+                onChange={(e) =>
+                  setAssignForm((f) => ({ ...f, changeReason: e.target.value }))
+                }
+                placeholder="e.g. Driver unavailable / vehicle breakdown"
+              />
+            </FormField>
+          ) : null}
           <DriverFareFields
             tripPrice={assignTarget?.acceptedQuotation?.baseFare ?? assignTarget?.tripPrice}
             gstPercent={assignTarget?.acceptedQuotation?.gstPercent ?? assignTarget?.gstPercent}
@@ -748,6 +786,8 @@ export default function BookingJobsList({ mode }) {
             driverAdvancePaid={assignForm.driverAdvancePaid}
             tollCharges={assignForm.tollCharges}
             parkingCharges={assignForm.parkingCharges}
+            tollInclusion={assignForm.tollInclusion}
+            parkingInclusion={assignForm.parkingInclusion}
             otherCharges={assignForm.otherCharges}
             otherChargeItems={assignForm.otherChargeItems}
             disabled={assignBusy}

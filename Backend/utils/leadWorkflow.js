@@ -205,6 +205,8 @@ const logLeadActivity = async ({
     });
 };
 
+const { billableCharge, resolveInclusion } = require("./chargeInclusion");
+
 const calcQuotationTotals = ({
     baseFare = 0,
     gstPercent = 0,
@@ -212,13 +214,15 @@ const calcQuotationTotals = ({
     additionalCharges = 0,
     tollCharges = 0,
     parkingCharges = 0,
+    tollInclusion,
+    parkingInclusion,
     otherCharges = 0,
 }) => {
     const base = Math.max(0, Number(baseFare) || 0);
     const gstP = Math.min(100, Math.max(0, Number(gstPercent) || 0));
     const disc = Math.max(0, Number(discount) || 0);
-    const toll = Math.max(0, Number(tollCharges) || 0);
-    const parking = Math.max(0, Number(parkingCharges) || 0);
+    const toll = billableCharge(tollInclusion, tollCharges);
+    const parking = billableCharge(parkingInclusion, parkingCharges);
     const other = Math.max(0, Number(otherCharges) || 0);
     const breakdownSum = Math.round((toll + parking + other) * 100) / 100;
     const hasBreakdown = toll > 0 || parking > 0 || other > 0;
@@ -235,6 +239,8 @@ const calcQuotationTotals = ({
         discount: disc,
         tollCharges: toll,
         parkingCharges: parking,
+        tollInclusion: resolveInclusion(tollInclusion, tollCharges),
+        parkingInclusion: resolveInclusion(parkingInclusion, parkingCharges),
         otherCharges: other,
         additionalCharges: add,
         grandTotal: Math.max(0, grandTotal),

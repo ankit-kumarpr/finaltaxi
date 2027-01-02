@@ -484,6 +484,13 @@ class Document {
         await this.__model._saveDocument(this);
         return this;
     }
+    async deleteOne() {
+        if (this._id == null || this._id === "") return { deletedCount: 0 };
+        return this.__model.deleteOne({ _id: this._id });
+    }
+    async remove() {
+        return this.deleteOne();
+    }
     async populate(path, select) {
         const specs = Array.isArray(path) ? path : [{ path, select }];
         for (const spec of specs) {
@@ -839,6 +846,13 @@ class Model {
                 for (const field of hidden) {
                     if (data[field] === undefined && stored[field] !== undefined) {
                         data[field] = stored[field];
+                    }
+                }
+                // Keep unloaded fields if a caller saved after a partial .select().
+                for (const [key, value] of Object.entries(stored)) {
+                    if (key === "_id") continue;
+                    if (data[key] === undefined && value !== undefined) {
+                        data[key] = value;
                     }
                 }
             }

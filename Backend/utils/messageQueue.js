@@ -85,6 +85,21 @@ const resolveDocument = async (document) => {
             filename: document.filename || `${quotation.uniqueId || "quotation"}.pdf`,
         };
     }
+    if (document.kind === "invoice") {
+        const Invoice = require("../models/Invoice");
+        const { buildInvoicePdf } = require("./invoicePdf");
+        const { getLeadCompany } = require("./leadCompany");
+        const invoice = await Invoice.findById(document.invoiceId);
+        if (!invoice) {
+            throw new Error("Invoice PDF not found");
+        }
+        const company = await getLeadCompany(invoice.lead);
+        const { buffer } = await buildInvoicePdf(invoice, company || {});
+        return {
+            buffer,
+            filename: document.filename || `${invoice.uniqueId || "invoice"}.pdf`,
+        };
+    }
     return null;
 };
 

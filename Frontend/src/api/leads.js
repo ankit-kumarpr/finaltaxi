@@ -1,4 +1,5 @@
 import { apiRequest, API_URL, authFetch } from './client'
+import { billableCharge } from '../utils/chargeInclusion'
 import { downloadListExport } from './exportDownload'
 
 export const LEAD_SOURCES = [
@@ -31,13 +32,15 @@ export function calcQuotationTotals({
   additionalCharges = 0,
   tollCharges = 0,
   parkingCharges = 0,
+  tollInclusion,
+  parkingInclusion,
   otherCharges = 0,
 } = {}) {
   const base = Math.max(0, Number(baseFare) || 0)
   const gstP = Math.min(100, Math.max(0, Number(gstPercent) || 0))
   const disc = Math.max(0, Number(discount) || 0)
-  const toll = Math.max(0, Number(tollCharges) || 0)
-  const parking = Math.max(0, Number(parkingCharges) || 0)
+  const toll = billableCharge(tollInclusion, tollCharges)
+  const parking = billableCharge(parkingInclusion, parkingCharges)
   const other = Math.max(0, Number(otherCharges) || 0)
   const breakdownSum = Math.round((toll + parking + other) * 100) / 100
   const add =
@@ -439,13 +442,14 @@ function loadRazorpayScript() {
  */
 export async function payWithRazorpay(
   code,
-  { amount, paidTo = 'COMPANY', paymentConfig, paymentTotalAmount } = {}
+  { amount, paidTo = 'COMPANY', paymentConfig, paymentTotalAmount, createLeadPayment } = {}
 ) {
   const orderJson = await createRazorpayOrder(code, {
     amount,
     paidTo,
     paymentConfig,
     paymentTotalAmount,
+    ...(createLeadPayment ? { createLeadPayment: true } : {}),
   })
   const order = orderJson.data
   if (!order?.orderId || !order?.keyId) {
@@ -471,6 +475,7 @@ export async function payWithRazorpay(
             razorpay_payment_id: response.razorpay_payment_id,
             razorpay_signature: response.razorpay_signature,
             paidTo: order.paidTo || paidTo,
+            ...(createLeadPayment ? { createLeadPayment: true } : {}),
           })
           resolve(verified)
         } catch (err) {

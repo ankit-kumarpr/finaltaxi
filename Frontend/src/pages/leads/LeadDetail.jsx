@@ -101,7 +101,16 @@ import { listCarCategories } from '../../api/carCategories'
 import { listVendors } from '../../api/vendors'
 import { listDrivers } from '../../api/drivers'
 import { listVehicles } from '../../api/vehicles'
-import { calcTotalDays, formatCurrency, formatDate, formatDateTime, formatTravelRange } from '../../utils/format'
+import { calcTotalDays, formatCurrency, formatDate, formatDateTime } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
+import ChargeInclusionField from '../../components/ui/ChargeInclusionField'
+import {
+  billableCharge,
+  chargeDisplay,
+  invoiceFeeValue,
+  parseInvoiceFee,
+  resolveInclusion,
+} from '../../utils/chargeInclusion'
 import PaymentQrPanel from '../../components/ui/PaymentQrPanel'
 import { defaultSendChannels } from '../../utils/sendChannels'
 import { buildQuotationMessages } from '../../utils/quotationMessages'
@@ -205,11 +214,13 @@ function quotationFormFromLead(lead) {
     tollCharges: lead?.tollCharges != null && lead.tollCharges !== '' ? lead.tollCharges : 0,
     parkingCharges:
       lead?.parkingCharges != null && lead.parkingCharges !== '' ? lead.parkingCharges : 0,
+    tollInclusion: resolveInclusion(lead?.tollInclusion, lead?.tollCharges),
+    parkingInclusion: resolveInclusion(lead?.parkingInclusion, lead?.parkingCharges),
     otherCharges: lead?.otherCharges != null && lead.otherCharges !== '' ? lead.otherCharges : 0,
     otherChargeItems: hydrateOtherChargeItems(lead?.otherChargeItems, lead?.otherCharges),
     additionalCharges:
-      (Number(lead?.tollCharges) || 0) +
-      (Number(lead?.parkingCharges) || 0) +
+      billableCharge(lead?.tollInclusion, lead?.tollCharges) +
+      billableCharge(lead?.parkingInclusion, lead?.parkingCharges) +
       (Number(lead?.otherCharges) || 0),
   }
 }
@@ -337,6 +348,8 @@ export default function LeadDetail() {
     driverAdvancePaid: '',
     tollCharges: '',
     parkingCharges: '',
+    tollInclusion: 'INCLUSIVE',
+    parkingInclusion: 'INCLUSIVE',
     otherCharges: '',
     otherChargeItems: [],
     notifyEmail: true,
@@ -369,18 +382,38 @@ export default function LeadDetail() {
   const [activity, setActivity] = useState([])
   const [activityLoading, setActivityLoading] = useState(false)
 
-  const canConvert = can('leads.convert') || can('customers.create')
-  const canStatus = can('leads.status') || can('leads.edit')
+  const canConvert = can('leads.convert')
+  const canStatus = can('leads.status')
   const canQuotations = can('leads.quotations')
-  const canQuotationsSend = can('leads.quotations_send') || canQuotations
-  const canQuotationsDelete = can('leads.quotations_delete') || canQuotations
-  const canFollowups = can('leads.followups') || can('leads.edit')
+  const canQuotationsSend = can('leads.quotations_send')
+  const canQuotationsDelete = can('leads.quotations_delete')
+  const canQuotationsAccept = can('leads.quotations_accept')
+  const canFollowups = can('leads.followups')
   const canConfirmBooking = can('leads.bookings_confirm')
-  const canCompleteBooking =
-    can('leads.bookings_complete') || can('leads.bookings_confirm') || can('leads.edit')
+  const canAssign = can('leads.assign')
+  const canCompleteBooking = can('leads.bookings_complete')
   // Strict: only employees with Cancel Booking permission (super admin bypasses via can())
   const canCancelBooking = can('leads.bookings_cancel')
   const canPayments = can('leads.payments')
+  const canBookingTab =
+    canConfirmBooking ||
+    canAssign ||
+    canCompleteBooking ||
+    canPayments ||
+    can('invoices.view') ||
+    can('invoices.create') ||
+    can('leads.unassigned') ||
+    can('leads.assigned') ||
+    can('leads.completed')
+  useEffect(() => {
+    const bounce = () => {
+      setTab('overview')
+      setSearchParams({}, { replace: true })
+    }
+    if (tab === 'followups' && !canFollowups) bounce()
+    if (tab === 'quotations' && !(canQuotations || can('leads.inquiry'))) bounce()
+    if (tab === 'booking' && !canBookingTab) bounce()
+  }, [tab, canFollowups, canQuotations, canBookingTab, can, setSearchParams])
   const becameCustomer = Boolean(lead?.convertedCustomer?.code || lead?.becameCustomer)
   const terminal =
     lead &&
@@ -403,6 +436,8 @@ export default function LeadDetail() {
       discount: qtForm.discount,
       tollCharges: qtForm.tollCharges,
       parkingCharges: qtForm.parkingCharges,
+      tollInclusion: qtForm.tollInclusion,
+      parkingInclusion: qtForm.parkingInclusion,
       otherCharges:
         qtForm.otherChargeItems != null
           ? sumOtherChargeItems(otherChargeItemsPayload(qtForm.otherChargeItems))
@@ -420,6 +455,8 @@ export default function LeadDetail() {
         ...f,
         tollCharges: moneyToInput(data.tollCharges),
         parkingCharges: moneyToInput(data.parkingCharges),
+        tollInclusion: resolveInclusion(data.tollInclusion, data.tollCharges),
+        parkingInclusion: resolveInclusion(data.parkingInclusion, data.parkingCharges),
         otherCharges: moneyToInput(data.otherCharges),
         otherChargeItems: hydrateOtherChargeItems(
           data.otherChargeItems,
@@ -578,7 +615,10 @@ export default function LeadDetail() {
   }, [tab, fuScope, loadFollowUps])
 
   useEffect(() => {
-    if (tab === 'quotations') loadQuotations()
+    if (tab === 'quotations') {
+      loadQuotations()
+      if (lead && BOOKED_STATUSES.has(lead.status)) loadPayment()
+    }
     if (tab === 'booking') {
       loadPayment()
       loadQuotations()
@@ -606,6 +646,14 @@ export default function LeadDetail() {
                   j.data?.tollCharges ?? lead?.tollCharges ?? f.tollCharges
                 ),
                 parkingCharges: moneyToInput(
+                  j.data?.parkingCharges ?? lead?.parkingCharges ?? f.parkingCharges
+                ),
+                tollInclusion: resolveInclusion(
+                  j.data?.tollInclusion ?? lead?.tollInclusion ?? f.tollInclusion,
+                  j.data?.tollCharges ?? lead?.tollCharges ?? f.tollCharges
+                ),
+                parkingInclusion: resolveInclusion(
+                  j.data?.parkingInclusion ?? lead?.parkingInclusion ?? f.parkingInclusion,
                   j.data?.parkingCharges ?? lead?.parkingCharges ?? f.parkingCharges
                 ),
                 otherCharges: moneyToInput(
@@ -914,13 +962,15 @@ export default function LeadDetail() {
             ? 0
             : Number(qtForm.gstPercent) || 0,
         discount: Number(qtForm.discount) || 0,
-        tollCharges: Number(qtForm.tollCharges) || 0,
-        parkingCharges: Number(qtForm.parkingCharges) || 0,
+        tollCharges: billableCharge(qtForm.tollInclusion, qtForm.tollCharges),
+        parkingCharges: billableCharge(qtForm.parkingInclusion, qtForm.parkingCharges),
+        tollInclusion: resolveInclusion(qtForm.tollInclusion, qtForm.tollCharges),
+        parkingInclusion: resolveInclusion(qtForm.parkingInclusion, qtForm.parkingCharges),
         otherCharges: sumOtherChargeItems(otherChargeItemsPayload(qtForm.otherChargeItems)),
         otherChargeItems: otherChargeItemsPayload(qtForm.otherChargeItems),
         additionalCharges:
-          (Number(qtForm.tollCharges) || 0) +
-          (Number(qtForm.parkingCharges) || 0) +
+          billableCharge(qtForm.tollInclusion, qtForm.tollCharges) +
+          billableCharge(qtForm.parkingInclusion, qtForm.parkingCharges) +
           sumOtherChargeItems(otherChargeItemsPayload(qtForm.otherChargeItems)),
         vehicleCategory: qtForm.vehicleCategory || undefined,
       }
@@ -1012,7 +1062,7 @@ export default function LeadDetail() {
     if (st === 'QUOTATION_SENT' || st === 'QUOTATION_ACCEPTED') {
       return (
         <div className="flex flex-wrap gap-2">
-          {(canQuotations || can('leads.view')) ? (
+          {canQuotations || can('leads.inquiry') ? (
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setTab('quotations')}>
               Quotations
             </button>
@@ -1041,13 +1091,7 @@ export default function LeadDetail() {
       )
     }
     if (BOOKED_STATUSES.has(st)) {
-      const canOpenBooking =
-        canConfirmBooking ||
-        canCompleteBooking ||
-        canPayments ||
-        can('leads.edit') ||
-        can('invoices.view') ||
-        can('invoices.create')
+      const canOpenBooking = canBookingTab
       if (!canOpenBooking) return null
       const label =
         st === 'COMPLETED'
@@ -1131,7 +1175,11 @@ export default function LeadDetail() {
         }
         actions={
           <div className="flex gap-2 flex-wrap">
-            <button type="button" className="btn btn-secondary" onClick={() => navigate('/leads')}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => navigate(can('leads.view') ? '/leads' : -1)}
+            >
               <ArrowLeft size={14} /> Back
             </button>
             {can('leads.edit') && (
@@ -1182,7 +1230,12 @@ export default function LeadDetail() {
       />
 
       <div className="flex flex-wrap gap-1 border-b border-border mb-4">
-        {TABS.map((t) => {
+        {TABS.filter((t) => {
+          if (t.id === 'followups') return canFollowups
+          if (t.id === 'quotations') return canQuotations || can('leads.inquiry')
+          if (t.id === 'booking') return canBookingTab
+          return true
+        }).map((t) => {
           const Icon = t.icon
           return (
             <button
@@ -1324,11 +1377,16 @@ export default function LeadDetail() {
             <h3 className="text-[14px] font-semibold mb-3">Trip enquiry</h3>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Tile label="Trip type" value={lead.tripType?.name} />
-              <Tile
-                label="Travel date"
-                value={formatTravelRange(lead.travelDate, lead.travelEndDate)}
-              />
-              <Tile label="Travel time" value={lead.travelTime} />
+              <Tile label="Travel date">
+                <BookingDateTime
+                  date={lead.travelDate}
+                  endDate={lead.travelEndDate}
+                  time={lead.travelTime}
+                />
+              </Tile>
+              <Tile label="Travel time">
+                <BookingDateTime time={lead.travelTime} showDate={false} />
+              </Tile>
               <Tile
                 label="Trip price"
                 value={
@@ -1368,19 +1426,11 @@ export default function LeadDetail() {
               />
               <Tile
                 label="Toll"
-                value={
-                  lead.tollCharges != null && lead.tollCharges !== ''
-                    ? formatCurrency(lead.tollCharges)
-                    : '—'
-                }
+                value={chargeDisplay(lead.tollInclusion, lead.tollCharges, formatCurrency)}
               />
               <Tile
                 label="Parking"
-                value={
-                  lead.parkingCharges != null && lead.parkingCharges !== ''
-                    ? formatCurrency(lead.parkingCharges)
-                    : '—'
-                }
+                value={chargeDisplay(lead.parkingInclusion, lead.parkingCharges, formatCurrency)}
               />
               <div className="min-w-0">
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-text-secondary">
@@ -1458,7 +1508,7 @@ export default function LeadDetail() {
         <div className="space-y-4 max-w-4xl">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <FilterDropdownLocal value={fuScope} onChange={setFuScope} options={FU_SCOPES} />
-            {!terminal && (
+            {!terminal && canFollowups && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -1494,7 +1544,7 @@ export default function LeadDetail() {
                         <p className="text-[12px] text-text-secondary mt-1 whitespace-pre-wrap">{fu.discussionNotes}</p>
                       ) : null}
                     </div>
-                    {!terminal && fu.status !== 'COMPLETED' && (
+                    {!terminal && canFollowups && fu.status !== 'COMPLETED' && (
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -1606,6 +1656,37 @@ export default function LeadDetail() {
             <EmptyState title="No quotations" description="Create a draft from lead trip details." />
           ) : (
             <>
+            {isBooked ? (
+              <div className="card p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <p className="text-[11px] uppercase text-text-secondary">Total</p>
+                  <p className="text-[15px] font-semibold">
+                    {formatCurrency(
+                      paymentSummary?.totalAmount ||
+                        quotations.find((q) => q.isActiveAccepted || q.status === 'ACCEPTED')
+                          ?.grandTotal ||
+                        0
+                    )}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] uppercase text-text-secondary">Paid</p>
+                  <p className="text-[15px] font-semibold text-success">
+                    {formatCurrency(
+                      paymentSummary?.totalReceived ?? quotations[0]?.amountPaid ?? 0
+                    )}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[11px] uppercase text-text-secondary">Pending</p>
+                  <p className="text-[15px] font-semibold text-warning">
+                    {formatCurrency(
+                      paymentSummary?.totalPending ?? quotations[0]?.amountPending ?? 0
+                    )}
+                  </p>
+                </div>
+              </div>
+            ) : null}
             <div className="card overflow-x-auto">
               <table className="w-full text-left min-w-[720px]">
                 <thead>
@@ -1613,6 +1694,8 @@ export default function LeadDetail() {
                     <th className="px-4 py-3">ID / Rev</th>
                     <th className="px-4 py-3">Status</th>
                     <th className="px-4 py-3">Grand total</th>
+                    {isBooked ? <th className="px-4 py-3">Paid</th> : null}
+                    {isBooked ? <th className="px-4 py-3">Pending</th> : null}
                     <th className="px-4 py-3">Date</th>
                     <th className="px-4 py-3">Actions</th>
                   </tr>
@@ -1628,6 +1711,16 @@ export default function LeadDetail() {
                         <StatusBadge status={q.status} />
                       </td>
                       <td className="px-4 py-3 font-medium">{formatCurrency(q.grandTotal)}</td>
+                      {isBooked ? (
+                        <td className="px-4 py-3 font-medium">
+                          {formatCurrency(q.amountPaid ?? paymentSummary?.totalReceived ?? 0)}
+                        </td>
+                      ) : null}
+                      {isBooked ? (
+                        <td className="px-4 py-3 font-medium">
+                          {formatCurrency(q.amountPending ?? paymentSummary?.totalPending ?? 0)}
+                        </td>
+                      ) : null}
                       <td className="px-4 py-3 text-[12px] text-text-secondary">
                         {formatDate(q.quotationDate || q.createdAt)}
                       </td>
@@ -1661,6 +1754,11 @@ export default function LeadDetail() {
                                     discount: q.discount ?? 0,
                                     tollCharges: q.tollCharges ?? 0,
                                     parkingCharges: q.parkingCharges ?? 0,
+                                    tollInclusion: resolveInclusion(q.tollInclusion, q.tollCharges),
+                                    parkingInclusion: resolveInclusion(
+                                      q.parkingInclusion,
+                                      q.parkingCharges
+                                    ),
                                     otherCharges: q.otherCharges ?? 0,
                                     otherChargeItems: hydrateOtherChargeItems(
                                       q.otherChargeItems,
@@ -1736,7 +1834,7 @@ export default function LeadDetail() {
                               <Send size={12} /> Send
                             </button>
                           )}
-                          {['SENT', 'VIEWED', 'DRAFT'].includes(q.status) && canConfirmBooking && (
+                          {['SENT', 'VIEWED', 'DRAFT'].includes(q.status) && canQuotationsAccept && (
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
@@ -1780,7 +1878,7 @@ export default function LeadDetail() {
                               Accept & Confirm
                             </button>
                           )}
-                          {q.status !== 'REJECTED' && q.status !== 'ACCEPTED' && (
+                          {canQuotations && q.status !== 'REJECTED' && q.status !== 'ACCEPTED' && (
                             <button
                               type="button"
                               className="btn btn-ghost btn-sm"
@@ -1819,7 +1917,7 @@ export default function LeadDetail() {
         </div>
       )}
 
-      {tab === 'booking' && (
+      {tab === 'booking' && canBookingTab && (
         <div className={`${isBooked ? 'space-y-2 max-w-6xl' : 'space-y-3 max-w-6xl'}`}>
           {isBooked ? (
             <>
@@ -1894,13 +1992,13 @@ export default function LeadDetail() {
                       [
                         'Driver fare',
                         bookingInfo.booking.driverFare != null ||
-                        Number(lead?.tollCharges) > 0 ||
-                        Number(lead?.parkingCharges) > 0 ||
+                        billableCharge(lead?.tollInclusion, lead?.tollCharges) > 0 ||
+                        billableCharge(lead?.parkingInclusion, lead?.parkingCharges) > 0 ||
                         Number(lead?.otherCharges) > 0
                           ? formatCurrency(
                               (Number(bookingInfo.booking.driverFare) || 0) +
-                                (Number(lead?.tollCharges) || 0) +
-                                (Number(lead?.parkingCharges) || 0) +
+                                billableCharge(lead?.tollInclusion, lead?.tollCharges) +
+                                billableCharge(lead?.parkingInclusion, lead?.parkingCharges) +
                                 (Number(lead?.otherCharges) || 0)
                             )
                           : '—',
@@ -1948,7 +2046,7 @@ export default function LeadDetail() {
                 ) : null}
               </div>
 
-              {['UNASSIGNED', 'ASSIGNED', 'CONFIRMED', 'TRIP_STARTED'].includes(lead.status) ? (
+              {canAssign && ['UNASSIGNED', 'ASSIGNED', 'CONFIRMED', 'TRIP_STARTED'].includes(lead.status) ? (
                 <div className="card p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-[13px] font-semibold flex items-center gap-1.5">
@@ -2107,6 +2205,8 @@ export default function LeadDetail() {
                     driverAdvancePaid={assignForm.driverAdvancePaid}
                     tollCharges={assignForm.tollCharges}
                     parkingCharges={assignForm.parkingCharges}
+                    tollInclusion={assignForm.tollInclusion}
+                    parkingInclusion={assignForm.parkingInclusion}
                     otherCharges={assignForm.otherCharges}
                     otherChargeItems={assignForm.otherChargeItems}
                     disabled={assignBusy || fareBusy}
@@ -2148,6 +2248,14 @@ export default function LeadDetail() {
                                   json.data?.tollCharges ?? f.tollCharges
                                 ),
                                 parkingCharges: moneyToInput(
+                                  json.data?.parkingCharges ?? f.parkingCharges
+                                ),
+                                tollInclusion: resolveInclusion(
+                                  json.data?.tollInclusion ?? f.tollInclusion,
+                                  json.data?.tollCharges ?? f.tollCharges
+                                ),
+                                parkingInclusion: resolveInclusion(
+                                  json.data?.parkingInclusion ?? f.parkingInclusion,
                                   json.data?.parkingCharges ?? f.parkingCharges
                                 ),
                                 otherCharges: moneyToInput(
@@ -2475,7 +2583,7 @@ export default function LeadDetail() {
                 <div className="card p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-[13px] font-semibold">Invoices</h3>
-                    {(can('invoices.create') || canConfirmBooking || can('leads.edit')) && (
+                    {can('invoices.create') && (
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
@@ -2542,6 +2650,7 @@ export default function LeadDetail() {
                             >
                               <FileText size={11} /> PDF
                             </button>
+                            {can('invoices.create') ? (
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm !px-2 !py-0.5 text-[11px]"
@@ -2557,6 +2666,8 @@ export default function LeadDetail() {
                             >
                               Edit
                             </button>
+                            ) : null}
+                            {can('invoices.create') ? (
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm !px-2 !py-0.5 text-[11px]"
@@ -2572,6 +2683,8 @@ export default function LeadDetail() {
                             >
                               <Send size={11} />
                             </button>
+                            ) : null}
+                            {can('invoices.create') ? (
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm !px-2 !py-0.5 text-[11px] text-danger"
@@ -2591,6 +2704,7 @@ export default function LeadDetail() {
                             >
                               <Trash2 size={11} />
                             </button>
+                            ) : null}
                           </div>
                         </li>
                       ))}
@@ -2661,15 +2775,14 @@ export default function LeadDetail() {
                     />
                   </FormField>
                   <FormField label="Travel date">
-                    <input type="date" className="form-input" value={tripForm.travelDate} readOnly />
+                    <BookingDateTime
+                      date={tripForm.travelDate}
+                      endDate={tripForm.travelEndDate}
+                      time={tripForm.pickupTime}
+                    />
                   </FormField>
-                  {tripForm.travelEndDate ? (
-                    <FormField label="End date">
-                      <input type="date" className="form-input" value={tripForm.travelEndDate} readOnly />
-                    </FormField>
-                  ) : null}
                   <FormField label="Pickup time">
-                    <input className="form-input" value={tripForm.pickupTime} readOnly />
+                    <BookingDateTime time={tripForm.pickupTime} showDate={false} />
                   </FormField>
                 </div>
                 <p className="text-[11px] text-text-secondary">
@@ -2741,6 +2854,7 @@ export default function LeadDetail() {
               </div>
 
               <div className="space-y-3 lg:sticky lg:top-3 min-w-0">
+              {canPayments || canConfirmBooking ? (
               <div className="card p-5 space-y-3">
                 <h3 className="text-[14px] font-semibold flex items-center gap-2">
                   <CreditCard size={15} className="text-primary" /> Payment
@@ -2984,6 +3098,7 @@ export default function LeadDetail() {
                   )
                 })()}
               </div>
+              ) : null}
 
               <div className="flex flex-wrap gap-2">
                 {canConfirmBooking ? (
@@ -3320,24 +3435,26 @@ export default function LeadDetail() {
                   onChange={(e) => setQtForm((f) => ({ ...f, discount: e.target.value }))}
                 />
               </FormField>
-              <FormField label="Toll">
-                <input
-                  type="number"
-                  min={0}
-                  className="form-input"
-                  value={qtForm.tollCharges ?? ''}
-                  onChange={(e) => setQtForm((f) => ({ ...f, tollCharges: e.target.value }))}
-                />
-              </FormField>
-              <FormField label="Parking">
-                <input
-                  type="number"
-                  min={0}
-                  className="form-input"
-                  value={qtForm.parkingCharges ?? ''}
-                  onChange={(e) => setQtForm((f) => ({ ...f, parkingCharges: e.target.value }))}
-                />
-              </FormField>
+              <ChargeInclusionField
+                label="Toll"
+                inclusion={qtForm.tollInclusion}
+                amount={qtForm.tollCharges}
+                onChange={({ inclusion, amount }) =>
+                  setQtForm((f) => ({ ...f, tollInclusion: inclusion, tollCharges: amount }))
+                }
+              />
+              <ChargeInclusionField
+                label="Parking"
+                inclusion={qtForm.parkingInclusion}
+                amount={qtForm.parkingCharges}
+                onChange={({ inclusion, amount }) =>
+                  setQtForm((f) => ({
+                    ...f,
+                    parkingInclusion: inclusion,
+                    parkingCharges: amount,
+                  }))
+                }
+              />
               <div className="col-span-full">
                 <FormField label="Other charges" helper="Optional">
                   <OtherChargesEditor
@@ -3361,15 +3478,17 @@ export default function LeadDetail() {
             </div>
             {qtTotals && (
               <div className="rounded-lg bg-primary-light/40 border border-primary/20 px-4 py-3 text-[13px] space-y-0.5">
-                {(Number(qtTotals.tollCharges) > 0 ||
-                  Number(qtTotals.parkingCharges) > 0 ||
-                  Number(qtTotals.otherCharges) > 0) && (
-                  <p className="text-text-secondary">
-                    Extras: Toll {formatCurrency(qtTotals.tollCharges || 0)}
-                    {' · '}Parking {formatCurrency(qtTotals.parkingCharges || 0)}
-                    {' · '}Other {formatCurrency(qtTotals.otherCharges || 0)}
-                  </p>
-                )}
+                <p className="text-text-secondary">
+                  Extras: Toll{' '}
+                  {chargeDisplay(qtForm.tollInclusion, qtForm.tollCharges, formatCurrency)}
+                  {' · '}Parking{' '}
+                  {chargeDisplay(
+                    qtForm.parkingInclusion,
+                    qtForm.parkingCharges,
+                    formatCurrency
+                  )}
+                  {' · '}Other {formatCurrency(qtTotals.otherCharges || 0)}
+                </p>
                 <p>GST: {formatCurrency(qtTotals.gstAmount)}</p>
                 <p className="font-semibold text-[15px] mt-1">
                   Grand total: {formatCurrency(qtTotals.grandTotal)}
@@ -3883,6 +4002,7 @@ export default function LeadDetail() {
                 >
                   <FileText size={13} /> Open PDF
                 </button>
+                {can('invoices.create') ? (
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -3899,6 +4019,8 @@ export default function LeadDetail() {
                 >
                   <Pencil size={13} /> Edit
                 </button>
+                ) : null}
+                {can('invoices.create') ? (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -3915,6 +4037,7 @@ export default function LeadDetail() {
                 >
                   <Send size={13} /> Send
                 </button>
+                ) : null}
               </>
             ) : null}
           </>
@@ -3933,10 +4056,13 @@ export default function LeadDetail() {
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
               <Tile label="Invoice date" value={formatDate(invoiceView.invoiceDate)} />
               <Tile label="Booking" value={invoiceView.bookingNo || '—'} />
-              <Tile
-                label="Travel date"
-                value={formatTravelRange(invoiceView.travelDate, invoiceView.travelEndDate)}
-              />
+              <Tile label="Travel date">
+                <BookingDateTime
+                  date={invoiceView.travelDate}
+                  endDate={invoiceView.travelEndDate}
+                  time={invoiceView.pickupTime || lead?.travelTime}
+                />
+              </Tile>
             </div>
 
             <div className="rounded-lg border border-border p-3 space-y-2">
@@ -4014,16 +4140,19 @@ export default function LeadDetail() {
                 ['Journey fare', formatCurrency(invoiceView.journeyFare ?? invoiceView.subtotal)],
                 [
                   'Toll',
-                  invoiceView.tollPlaza &&
-                  String(invoiceView.tollPlaza).toLowerCase() !== 'inclusive'
-                    ? formatCurrency(invoiceView.tollPlaza)
-                    : String(invoiceView.tollPlaza || 'Inclusive'),
+                  chargeDisplay(
+                    parseInvoiceFee(invoiceView.tollPlaza).inclusion,
+                    parseInvoiceFee(invoiceView.tollPlaza).amount,
+                    formatCurrency
+                  ),
                 ],
                 [
                   'Parking',
-                  invoiceView.parkingFee
-                    ? formatCurrency(invoiceView.parkingFee)
-                    : '—',
+                  chargeDisplay(
+                    parseInvoiceFee(invoiceView.parkingFee).inclusion,
+                    parseInvoiceFee(invoiceView.parkingFee).amount,
+                    formatCurrency
+                  ),
                 ],
                 [`GST (${invoiceView.gstPercent || 0}%)`, formatCurrency(invoiceView.gstAmount)],
                 ['Discount', formatCurrency(invoiceView.discount)],
@@ -4134,8 +4263,15 @@ export default function LeadDetail() {
                       otherChargeItemsPayload(invoiceEdit.otherChargeItems)
                     ),
                     otherChargeItems: otherChargeItemsPayload(invoiceEdit.otherChargeItems),
-                    tollPlaza: invoiceEdit.tollPlaza,
-                    parkingFee: invoiceEdit.parkingFee,
+                    tollPlaza: invoiceFeeValue(
+                      invoiceEdit.tollInclusion ?? parseInvoiceFee(invoiceEdit.tollPlaza).inclusion,
+                      invoiceEdit.tollAmount ?? parseInvoiceFee(invoiceEdit.tollPlaza).amount
+                    ),
+                    parkingFee: invoiceFeeValue(
+                      invoiceEdit.parkingInclusion ??
+                        parseInvoiceFee(invoiceEdit.parkingFee).inclusion,
+                      invoiceEdit.parkingAmount ?? parseInvoiceFee(invoiceEdit.parkingFee).amount
+                    ),
                     gstPercent: invoiceEdit.gstPercent,
                     lineItems: invoiceEdit.lineItems,
                     grandTotal: invoiceEdit.grandTotal,
@@ -4221,24 +4357,57 @@ export default function LeadDetail() {
                   }
                 />
               </FormField>
-              <FormField label="Toll (amount or Inclusive)">
-                <input
-                  className="form-input"
-                  value={invoiceEdit.tollPlaza ?? ''}
-                  onChange={(e) =>
-                    setInvoiceEdit((f) => ({ ...f, tollPlaza: e.target.value }))
-                  }
-                />
-              </FormField>
-              <FormField label="Parking">
-                <input
-                  className="form-input"
-                  value={invoiceEdit.parkingFee ?? ''}
-                  onChange={(e) =>
-                    setInvoiceEdit((f) => ({ ...f, parkingFee: e.target.value }))
-                  }
-                />
-              </FormField>
+              <ChargeInclusionField
+                label="Toll"
+                inclusion={
+                  invoiceEdit.tollInclusion ?? parseInvoiceFee(invoiceEdit.tollPlaza).inclusion
+                }
+                amount={invoiceEdit.tollAmount ?? parseInvoiceFee(invoiceEdit.tollPlaza).amount}
+                onChange={({ inclusion, amount }) =>
+                  setInvoiceEdit((f) => {
+                    const prev = billableCharge(
+                      f.tollInclusion ?? parseInvoiceFee(f.tollPlaza).inclusion,
+                      f.tollAmount ?? parseInvoiceFee(f.tollPlaza).amount
+                    )
+                    const next = billableCharge(inclusion, amount)
+                    const grand = Number(f.grandTotal) || 0
+                    return {
+                      ...f,
+                      tollInclusion: inclusion,
+                      tollAmount: amount,
+                      tollPlaza: invoiceFeeValue(inclusion, amount),
+                      grandTotal: Math.round((grand - prev + next) * 100) / 100,
+                    }
+                  })
+                }
+              />
+              <ChargeInclusionField
+                label="Parking"
+                inclusion={
+                  invoiceEdit.parkingInclusion ??
+                  parseInvoiceFee(invoiceEdit.parkingFee).inclusion
+                }
+                amount={
+                  invoiceEdit.parkingAmount ?? parseInvoiceFee(invoiceEdit.parkingFee).amount
+                }
+                onChange={({ inclusion, amount }) =>
+                  setInvoiceEdit((f) => {
+                    const prev = billableCharge(
+                      f.parkingInclusion ?? parseInvoiceFee(f.parkingFee).inclusion,
+                      f.parkingAmount ?? parseInvoiceFee(f.parkingFee).amount
+                    )
+                    const next = billableCharge(inclusion, amount)
+                    const grand = Number(f.grandTotal) || 0
+                    return {
+                      ...f,
+                      parkingInclusion: inclusion,
+                      parkingAmount: amount,
+                      parkingFee: invoiceFeeValue(inclusion, amount),
+                      grandTotal: Math.round((grand - prev + next) * 100) / 100,
+                    }
+                  })
+                }
+              />
               <div className="sm:col-span-2">
                 <FormField label="Other charges" helper="Optional">
                   <OtherChargesEditor
@@ -4311,8 +4480,14 @@ export default function LeadDetail() {
                   const json = await sendInvoice(code, invoiceSend.id || invoiceSend._id, {
                     channels,
                   })
-                  addToast('Invoice send processed', 'success')
                   const comms = json.data?.communications || []
+                  const failed = comms.filter((c) => c.status === 'FAILED')
+                  addToast(
+                    failed.length
+                      ? `Invoice send processed · ${failed.map((c) => `${c.channel}: ${c.failureReason || 'failed'}`).join(' · ')}`
+                      : 'Invoice sent',
+                    failed.length ? 'warning' : 'success'
+                  )
                   for (const c of comms) {
                     if (c.shareUrl) window.open(c.shareUrl, '_blank', 'noopener,noreferrer')
                   }

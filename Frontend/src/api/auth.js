@@ -4,11 +4,11 @@ import {
   setTokens,
 } from './client'
 
-export async function loginApi(email, password) {
+export async function loginApi(identifier, password) {
   const json = await apiRequest('/auth/login', {
     method: 'POST',
     auth: false,
-    body: { email, password },
+    body: { email: identifier, identifier, password },
   })
   const user = json.data?.user
   const accessToken = json.data?.accessToken

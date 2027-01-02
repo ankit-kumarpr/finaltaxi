@@ -16,7 +16,9 @@ import {
   listCompleteReport,
   exportCompleteReportExcel,
 } from '../../api/accounts'
-import { formatCurrency, formatTravelRange } from '../../utils/format'
+import { formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
+import TableLocations from '../../components/ui/TableLocations'
 
 const PAYMENT_STATUS_OPTIONS = [
   { value: '', label: 'Payment status — all' },
@@ -160,7 +162,7 @@ export default function AccountsCompleteReport() {
   }, [queryParams, page, limit, setPage, addToast])
 
   const handleExport = async () => {
-    if (!(can('accounts.export') || can('accounts.view'))) {
+    if (!can('accounts.export')) {
       addToast('No export permission', 'error')
       return
     }
@@ -191,6 +193,7 @@ export default function AccountsCompleteReport() {
             <button type="button" className="btn btn-secondary" onClick={load}>
               <RefreshCw size={14} />
             </button>
+            {can('accounts.export') ? (
             <button
               type="button"
               className="btn btn-primary"
@@ -199,6 +202,7 @@ export default function AccountsCompleteReport() {
             >
               <Download size={14} /> {exportBusy ? '…' : 'Excel'}
             </button>
+            ) : null}
           </div>
         }
       />
@@ -374,25 +378,18 @@ export default function AccountsCompleteReport() {
                       <p className="text-text-secondary">{r.assignmentStatus || '—'}</p>
                     </td>
                     <td className="px-2 py-2 whitespace-nowrap">
-                      {formatTravelRange(r.travelDate, r.travelEndDate)}
-                      {r.pickupTime ? (
-                        <p className="text-text-secondary">{r.pickupTime}</p>
-                      ) : null}
+                      <BookingDateTime
+                        date={r.travelDate}
+                        endDate={r.travelEndDate}
+                        time={r.pickupTime}
+                      />
                       <p className="text-text-secondary">{r.totalDays || 1}d</p>
                     </td>
                     <td className="px-2 py-2">
-                      <p className="truncate max-w-[160px]" title={r.pickupAddress}>
-                        {r.pickupAddress || '—'}
-                      </p>
                       <div className="max-w-[160px]">
+                        <TableLocations pickup={r.pickupAddress} drop={r.dropAddress} />
                         <StoppagesHint items={r.stoppages} />
                       </div>
-                      <p
-                        className="text-text-secondary truncate max-w-[160px]"
-                        title={r.dropAddress}
-                      >
-                        → {r.dropAddress || '—'}
-                      </p>
                       <p className="text-text-secondary">{r.travelType || ''}</p>
                       <div className="max-w-[160px]">
                         <ZoneHint value={r.zoneName} />

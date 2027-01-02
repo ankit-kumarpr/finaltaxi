@@ -1,5 +1,5 @@
 const BTREE = {
-    users: ["email", "phone", "uniqueId", "status", "designation", "department", "createdAt"],
+    users: ["email", "username", "phone", "uniqueId", "status", "designation", "department", "createdAt"],
     departments: ["name", "status"],
     designations: ["name", "department", "status"],
     permissions: ["key", "groupKey", "status", "sortOrder"],
@@ -53,6 +53,7 @@ const COMPOUND = [
 
 const UNIQUE = [
     ["users", ["email"]],
+    ["users", ["username"]],
     ["users", ["phone"]],
     ["users", ["uniqueId"]],
     ["leads", ["code"]],
@@ -100,7 +101,7 @@ const TRIGRAM = {
     drivers: ["name", "phone", "uniqueId"],
     vendors: ["name", "phone", "uniqueId"],
     vehicles: ["vehicleNumber", "uniqueId", "makerModel"],
-    users: ["name", "email", "phone"],
+    users: ["name", "email", "username", "phone"],
     blogs: ["mainHeading", "slug"],
     packages: ["mainHeading", "slug"],
 };

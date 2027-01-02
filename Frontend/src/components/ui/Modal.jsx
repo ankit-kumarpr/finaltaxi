@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
 export default function Modal({
@@ -34,7 +35,7 @@ export default function Modal({
     xl: 'max-w-4xl',
   }
 
-  return (
+  return createPortal(
     <div className={`fixed inset-0 ${zClass} flex items-end sm:items-center justify-center p-0 sm:p-4`}>
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className={`relative w-full ${sizes[size]} bg-white rounded-t-2xl sm:rounded-2xl shadow-xl max-h-[92vh] flex flex-col`}>
@@ -51,6 +52,7 @@ export default function Modal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

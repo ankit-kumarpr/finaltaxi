@@ -31,7 +31,7 @@ const registerLimiter = rateLimit({
 
 const refreshLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 60,
+    max: 180,
     standardHeaders: true,
     legacyHeaders: false,
     message: {

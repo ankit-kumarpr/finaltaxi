@@ -15,6 +15,9 @@ const DEFAULT_MSG91_TEMPLATES = {
     driverDetailsTemplateId: "6b2ce424b0d1c85f8b0ac792",
     customerDetailsTemplateId: "6b2ce500709c61264e02c384",
     bookingCancellationTemplateId: "6b2cd05c86244d30dd0ffdc2",
+    quotationTemplateId: "",
+    invoiceTemplateId: "",
+    paymentTemplateId: "",
 };
 
 const LEGACY_MSG91_DLT_IDS = {
@@ -31,6 +34,8 @@ const DEFAULT_WHATSAPP_TEMPLATES = {
     bookingCancelledTemplate: "booking_cancelled",
     tripCancelledTemplate: "trip_cancelled",
     tripCompletedTemplate: "trip_completed",
+    invoiceTemplate: "",
+    paymentTemplate: "",
 };
 
 const LEGACY_WHATSAPP_TEMPLATES = {
@@ -192,6 +197,9 @@ const toPublic = (doc) => {
                 msg91.customerDetailsTemplateId || DEFAULT_MSG91_TEMPLATES.customerDetailsTemplateId,
             bookingCancellationTemplateId:
                 msg91.bookingCancellationTemplateId || DEFAULT_MSG91_TEMPLATES.bookingCancellationTemplateId,
+            quotationTemplateId: msg91.quotationTemplateId || "",
+            invoiceTemplateId: msg91.invoiceTemplateId || "",
+            paymentTemplateId: msg91.paymentTemplateId || "",
             configured: Boolean(msg91.authKeyEnc),
         },
         whatsapp: {
@@ -211,6 +219,8 @@ const toPublic = (doc) => {
                 doc.whatsapp?.tripCancelledTemplate || DEFAULT_WHATSAPP_TEMPLATES.tripCancelledTemplate,
             tripCompletedTemplate:
                 doc.whatsapp?.tripCompletedTemplate || DEFAULT_WHATSAPP_TEMPLATES.tripCompletedTemplate,
+            invoiceTemplate: doc.whatsapp?.invoiceTemplate || "",
+            paymentTemplate: doc.whatsapp?.paymentTemplate || "",
             configured: Boolean(doc.whatsapp?.tokenEnc && doc.whatsapp?.phoneNumberId),
         },
         idSeries: seriesPublic(doc),
@@ -390,6 +400,9 @@ const resolveApiCredentials = async () => {
             bookingCancellationTemplateId:
                 doc.msg91?.bookingCancellationTemplateId ||
                 DEFAULT_MSG91_TEMPLATES.bookingCancellationTemplateId,
+            quotationTemplateId: doc.msg91?.quotationTemplateId || "",
+            invoiceTemplateId: doc.msg91?.invoiceTemplateId || "",
+            paymentTemplateId: doc.msg91?.paymentTemplateId || "",
         },
         whatsapp: {
             token: decryptSecret(doc.whatsapp?.tokenEnc || "") || process.env.WHATSAPP_TOKEN || "",
@@ -408,6 +421,8 @@ const resolveApiCredentials = async () => {
                 doc.whatsapp?.tripCancelledTemplate || DEFAULT_WHATSAPP_TEMPLATES.tripCancelledTemplate,
             tripCompletedTemplate:
                 doc.whatsapp?.tripCompletedTemplate || DEFAULT_WHATSAPP_TEMPLATES.tripCompletedTemplate,
+            invoiceTemplate: doc.whatsapp?.invoiceTemplate || "",
+            paymentTemplate: doc.whatsapp?.paymentTemplate || "",
         },
     };
 };

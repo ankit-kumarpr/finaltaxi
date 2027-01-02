@@ -15,22 +15,33 @@ export default function PaymentQrPanel({
   disabled = false,
   prepare,
   onStatus,
+  onPaid,
   addToast,
+  createLeadPayment = false,
+  allowSendAfterPaid = false,
+  helper,
 }) {
   const [busy, setBusy] = useState(false)
   const [checking, setChecking] = useState(false)
   const [request, setRequest] = useState(null)
   const paidNotified = useRef(false)
+  const lastStatus = useRef('')
 
   const applyStatus = (data, initial = false) => {
     const next = data?.paymentRequest || null
+    const nextStatus = String(next?.status || '').toUpperCase()
+    const becamePaid = nextStatus === 'PAID' && lastStatus.current === 'PENDING'
     setRequest(next)
     onStatus?.(next, data?.summary || null)
-    if (next?.status === 'PAID' && !paidNotified.current) {
+    if (nextStatus === 'PAID' && !paidNotified.current) {
       paidNotified.current = true
-      addToast?.('Payment received', 'success', { toast: initial })
+      if (!initial || becamePaid) {
+        addToast?.('Payment received', 'success', becamePaid ? undefined : { toast: true })
+      }
+      if (becamePaid) onPaid?.(next, data?.summary || null)
     }
-    if (next?.status !== 'PAID') paidNotified.current = false
+    if (nextStatus !== 'PAID') paidNotified.current = false
+    lastStatus.current = nextStatus
   }
 
   const refreshStatus = async (code = leadCode, initial = false) => {
@@ -51,8 +62,12 @@ export default function PaymentQrPanel({
   useEffect(() => {
     if (!leadCode) {
       setRequest(null)
+      lastStatus.current = ''
+      paidNotified.current = false
       return undefined
     }
+    lastStatus.current = ''
+    paidNotified.current = false
     refreshStatus(leadCode, true)
     return undefined
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -81,19 +96,26 @@ export default function PaymentQrPanel({
       const json = await sendPaymentQr(code, {
         amount: Number(amount),
         paidTo,
+        ...(createLeadPayment ? { createLeadPayment: true } : {}),
       })
       applyStatus(json.data)
       const channels = json.data?.paymentRequest?.channels || {}
-      openShare(channels.whatsapp?.shareUrl)
-      openShare(channels.sms?.shareUrl)
+      if (!channels.whatsapp?.queued && channels.whatsapp?.shareUrl) {
+        openShare(channels.whatsapp.shareUrl)
+      }
+      if (!channels.sms?.queued && channels.sms?.shareUrl) {
+        openShare(channels.sms.shareUrl)
+      }
       const bits = []
       if (channels.email?.sent) bits.push('Email sent')
       else if (channels.email?.reason) bits.push(`Email: ${channels.email.reason}`)
-      if (channels.whatsapp?.shareUrl) bits.push('WhatsApp ready')
-      if (channels.sms?.shareUrl) bits.push('SMS ready')
+      if (channels.whatsapp?.queued) bits.push('WhatsApp queued')
+      else if (channels.whatsapp?.reason) bits.push(`WhatsApp: ${channels.whatsapp.reason}`)
+      if (channels.sms?.queued) bits.push('SMS queued')
+      else if (channels.sms?.reason) bits.push(`SMS: ${channels.sms.reason}`)
       addToast?.(
         bits.length ? `Payment QR ready · ${bits.join(' · ')}` : 'Payment QR ready',
-        'success'
+        channels.email?.sent || channels.whatsapp?.queued || channels.sms?.queued ? 'success' : 'warning'
       )
     } catch (err) {
       addToast?.(err.message || 'Could not send payment QR', 'error')
@@ -103,6 +125,10 @@ export default function PaymentQrPanel({
   }
 
   const status = String(request?.status || '').toUpperCase()
+  const remainingOpen = Number(amount) > 0
+  const canSendAgain = allowSendAfterPaid && remainingOpen
+  const sendDisabled =
+    disabled || busy || !remainingOpen || (status === 'PAID' && !canSendAgain)
   const statusLabel =
     status === 'PAID'
       ? 'Paid'
@@ -135,21 +161,30 @@ export default function PaymentQrPanel({
         </span>
       </div>
       <p className="text-[12px] text-text-secondary">
-        Send QR to the customer by email, WhatsApp, and SMS. Confirm booking after payment status is
-        Paid.
+        {helper ||
+          'Send QR to the customer by email, WhatsApp, and SMS. Confirm booking after payment status is Paid.'}
       </p>
+      {status === 'PAID' ? (
+        <div className="rounded-md border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] text-emerald-800">
+          Payment received
+          {request?.amount ? ` · ${formatCurrency(request.amount)}` : ''}
+          {canSendAgain ? ` · remaining ${formatCurrency(amount)}` : ''}
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
           className="btn btn-primary"
-          disabled={disabled || busy || !(Number(amount) > 0) || status === 'PAID'}
+          disabled={sendDisabled}
           onClick={handleSend}
         >
           {busy
             ? 'Sending QR…'
             : status === 'PENDING'
               ? `Resend QR · ${formatCurrency(amount)}`
-              : `Send payment QR · ${formatCurrency(amount)}`}
+              : status === 'PAID' && canSendAgain
+                ? `Send remaining QR · ${formatCurrency(amount)}`
+                : `Send payment QR · ${formatCurrency(amount)}`}
         </button>
         {leadCode ? (
           <button

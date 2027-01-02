@@ -7,21 +7,30 @@ let refreshPromise = null
 let memoryAccess = null
 let memoryRefresh = null
 
-function readStorage(key) {
+function readStore(store, key) {
   try {
-    return sessionStorage.getItem(key) || null
+    return store.getItem(key) || null
   } catch {
     return null
   }
 }
 
-function writeStorage(key, value) {
+function writeStore(store, key, value) {
   try {
-    if (value) sessionStorage.setItem(key, value)
-    else sessionStorage.removeItem(key)
+    if (value) store.setItem(key, value)
+    else store.removeItem(key)
   } catch {
     /* private mode */
   }
+}
+
+function readStorage(key) {
+  return readStore(localStorage, key) || readStore(sessionStorage, key)
+}
+
+function writeStorage(key, value) {
+  writeStore(localStorage, key, value)
+  writeStore(sessionStorage, key, value)
 }
 
 export function getAccessToken() {
@@ -63,11 +72,20 @@ export function hasSessionMarker() {
 
 export function scrubLegacyAuthStorage() {
   try {
-    localStorage.removeItem(ACCESS_KEY)
     localStorage.removeItem('trueway_auth_user')
   } catch {
     /* ignore */
   }
+}
+
+function isAuthFailure(status, code) {
+  if (status === 401 || status === 403) return true
+  return (
+    code === 'SESSION_EXPIRED' ||
+    code === 'TOKEN_REUSE_DETECTED' ||
+    code === 'REFRESH_TOKEN_EXPIRED' ||
+    code === 'SESSION_REVOKED'
+  )
 }
 
 async function refreshAccessToken() {
@@ -76,38 +94,48 @@ async function refreshAccessToken() {
   refreshPromise = (async () => {
     const refreshToken = getRefreshToken()
     if (!refreshToken) {
-      clearAccessToken()
       const err = new Error('Session expired')
       err.status = 401
       err.code = 'SESSION_EXPIRED'
       throw err
     }
 
-    const res = await fetch(`${API_URL}/auth/refresh-token`, {
-      method: 'POST',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ refreshToken }),
-    })
+    let res
+    try {
+      res = await fetch(`${API_URL}/auth/refresh-token`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ refreshToken }),
+      })
+    } catch (networkErr) {
+      const err = new Error(networkErr.message || 'Network error')
+      err.status = 0
+      err.code = 'NETWORK'
+      throw err
+    }
+
     const json = await res.json().catch(() => ({}))
     if (!res.ok || !json.success) {
-      clearAccessToken()
       const err = new Error(json.message || 'Session expired')
       err.status = res.status
-      err.code = json.code || 'SESSION_EXPIRED'
+      err.code = json.code || (res.status === 401 ? 'SESSION_EXPIRED' : 'REFRESH_FAILED')
+      if (isAuthFailure(res.status, err.code)) {
+        clearAccessToken()
+      }
       throw err
     }
 
     const nextAccess = json.data?.accessToken
     const nextRefresh = json.data?.refreshToken
     if (!nextAccess) {
-      clearAccessToken()
-      throw Object.assign(new Error('Session expired'), {
+      const err = Object.assign(new Error('Session expired'), {
         status: 401,
         code: 'SESSION_EXPIRED',
       })
+      throw err
     }
     setTokens({ accessToken: nextAccess, refreshToken: nextRefresh || refreshToken })
     return true
@@ -120,19 +148,26 @@ async function refreshAccessToken() {
   }
 }
 
-/** Page reload: restore tokens from sessionStorage, refresh if needed */
+/** Page reload: restore tokens, refresh only when access token is missing */
 export async function bootstrapAccessToken() {
   scrubLegacyAuthStorage()
   memoryAccess = readStorage(ACCESS_KEY)
   memoryRefresh = readStorage(REFRESH_KEY)
-  if (!memoryAccess && !memoryRefresh) return null
-  if (memoryAccess) return true
+  if (memoryAccess) {
+    writeStorage(ACCESS_KEY, memoryAccess)
+    if (memoryRefresh) writeStorage(REFRESH_KEY, memoryRefresh)
+    return true
+  }
+  if (!memoryRefresh) return null
   try {
     await refreshAccessToken()
     return true
-  } catch {
-    clearAccessToken()
-    return null
+  } catch (err) {
+    if (isAuthFailure(err.status, err.code)) {
+      clearAccessToken()
+      return null
+    }
+    return getAccessToken() ? true : null
   }
 }
 
@@ -183,16 +218,23 @@ export async function apiRequest(path, options = {}) {
       try {
         await refreshAccessToken()
         return apiRequest(path, { ...options, retry: false })
-      } catch {
-        try {
-          window.dispatchEvent(new CustomEvent('auth:session-expired'))
-        } catch {
-          /* ignore */
+      } catch (refreshErr) {
+        if (isAuthFailure(refreshErr.status, refreshErr.code)) {
+          try {
+            window.dispatchEvent(new CustomEvent('auth:session-expired'))
+          } catch {
+            /* ignore */
+          }
+          throwObject({
+            message: 'Session expired. Please login again.',
+            status: 401,
+            code: 'SESSION_EXPIRED',
+          })
         }
         throwObject({
-          message: 'Session expired. Please login again.',
-          status: 401,
-          code: 'SESSION_EXPIRED',
+          message: refreshErr.message || 'Could not refresh session',
+          status: refreshErr.status || 503,
+          code: refreshErr.code || 'REFRESH_FAILED',
         })
       }
     }
@@ -223,16 +265,19 @@ export async function authFetch(url, options = {}) {
     try {
       await refreshAccessToken()
       return authFetch(url, { ...options, retry: false })
-    } catch {
-      try {
-        window.dispatchEvent(new CustomEvent('auth:session-expired'))
-      } catch {
-        /* ignore */
+    } catch (refreshErr) {
+      if (isAuthFailure(refreshErr.status, refreshErr.code)) {
+        try {
+          window.dispatchEvent(new CustomEvent('auth:session-expired'))
+        } catch {
+          /* ignore */
+        }
+        const err = new Error('Session expired. Please login again.')
+        err.status = 401
+        err.code = 'SESSION_EXPIRED'
+        throw err
       }
-      const err = new Error('Session expired. Please login again.')
-      err.status = 401
-      err.code = 'SESSION_EXPIRED'
-      throw err
+      throw refreshErr
     }
   }
 

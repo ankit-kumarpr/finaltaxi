@@ -47,7 +47,7 @@ const emptyCreate = () => ({
 export default function FeedbackReport() {
   const { can } = useAuth()
   const { addToast } = useToast()
-  const canManage = can('leads.feedback') || can('leads.edit')
+  const canManage = can('leads.feedback')
   const {
     page,
     search,

@@ -94,6 +94,69 @@ const sendCustomerDetailsSms = async ({ booking, driver, leadId, userId }) => {
     });
 };
 
+const sendQuotationSms = async (quotation, { leadId, userId, mobile } = {}) => {
+    const config = await getMsg91Config();
+    if (!config.templates.quotation) {
+        return { queued: false, sent: false, reason: "Quotation SMS template is not configured in API Keys" };
+    }
+    const amount = Number(quotation?.grandTotal);
+    return queueSms({
+        leadId: leadId || quotation?.lead,
+        userId,
+        title: "Quotation SMS",
+        templateKey: "quotation",
+        templateId: config.templates.quotation,
+        mobile: mobile || quotation?.customerPhone,
+        variables: {
+            var1: quotation?.customerName,
+            var2: quotation?.uniqueId || quotation?.code,
+            var3: Number.isFinite(amount) ? String(Math.round(amount)) : "0",
+            var4: formatTravelDate(quotation?.travelDate),
+        },
+    });
+};
+
+const sendInvoiceSms = async (invoice, { leadId, userId, mobile } = {}) => {
+    const config = await getMsg91Config();
+    if (!config.templates.invoice) {
+        return { queued: false, sent: false, reason: "Invoice SMS template is not configured in API Keys" };
+    }
+    const amount = Number(invoice?.amountDue ?? invoice?.grandTotal);
+    return queueSms({
+        leadId: leadId || invoice?.lead,
+        userId,
+        title: "Invoice SMS",
+        templateKey: "invoice",
+        templateId: config.templates.invoice,
+        mobile: mobile || invoice?.customerPhone,
+        variables: {
+            var1: invoice?.customerName,
+            var2: invoice?.uniqueId || invoice?.code,
+            var3: Number.isFinite(amount) ? String(Math.round(amount)) : "0",
+        },
+    });
+};
+
+const sendPaymentSms = async ({ lead, amount, shortUrl, userId, mobile } = {}) => {
+    const config = await getMsg91Config();
+    if (!config.templates.payment) {
+        return { queued: false, sent: false, reason: "Payment SMS template is not configured in API Keys" };
+    }
+    return queueSms({
+        leadId: lead?._id,
+        userId,
+        title: "Payment SMS",
+        templateKey: "payment",
+        templateId: config.templates.payment,
+        mobile: mobile || lead?.phone,
+        variables: {
+            var1: lead?.name,
+            var2: Number.isFinite(Number(amount)) ? String(Math.round(Number(amount))) : "0",
+            var3: shortUrl || "",
+        },
+    });
+};
+
 const sendBookingCancellationSms = async ({ lead, booking, userId }) => {
     const config = await getMsg91Config();
     return queueSms({
@@ -116,4 +179,7 @@ module.exports = {
     sendDriverDetailsSms,
     sendCustomerDetailsSms,
     sendBookingCancellationSms,
+    sendQuotationSms,
+    sendInvoiceSms,
+    sendPaymentSms,
 };

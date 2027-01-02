@@ -11,12 +11,14 @@ import DriverFareFields, {
 } from './DriverFareFields'
 import { getPaymentSummary, updateFleetDriverFare } from '../../api/leads'
 import { useToast } from '../../context/ToastContext'
-import { formatCurrency, formatDate, formatTravelRange } from '../../utils/format'
+import { formatCurrency, formatDate } from '../../utils/format'
+import BookingDateTime from './BookingDateTime'
 import {
   hydrateOtherChargeItems,
   otherChargeItemsPayload,
   sumOtherChargeItems,
 } from '../../utils/otherCharges'
+import { billableCharge, resolveInclusion } from '../../utils/chargeInclusion'
 
 function DetailItem({ label, children }) {
   return (
@@ -52,6 +54,8 @@ export default function BookingRowDetailsModal({
     driverAdvancePaid: '',
     tollCharges: '',
     parkingCharges: '',
+    tollInclusion: 'INCLUSIVE',
+    parkingInclusion: 'INCLUSIVE',
     otherCharges: '',
     otherChargeItems: [],
   })
@@ -90,6 +94,14 @@ export default function BookingRowDetailsModal({
       parkingCharges: moneyToInput(
         row.parkingCharges ?? row.acceptedQuotation?.parkingCharges
       ),
+      tollInclusion: resolveInclusion(
+        row.tollInclusion ?? row.acceptedQuotation?.tollInclusion,
+        row.tollCharges ?? row.acceptedQuotation?.tollCharges
+      ),
+      parkingInclusion: resolveInclusion(
+        row.parkingInclusion ?? row.acceptedQuotation?.parkingInclusion,
+        row.parkingCharges ?? row.acceptedQuotation?.parkingCharges
+      ),
       otherCharges: moneyToInput(row.otherCharges ?? row.acceptedQuotation?.otherCharges),
       otherChargeItems: hydrateOtherChargeItems(
         row.otherChargeItems ?? row.acceptedQuotation?.otherChargeItems,
@@ -107,6 +119,8 @@ export default function BookingRowDetailsModal({
   const extrasNow = {
     tollCharges: settle.tollCharges,
     parkingCharges: settle.parkingCharges,
+    tollInclusion: settle.tollInclusion,
+    parkingInclusion: settle.parkingInclusion,
     otherCharges: Array.isArray(settle.otherChargeItems)
       ? sumOtherChargeItems(settle.otherChargeItems)
       : settle.otherCharges,
@@ -155,10 +169,10 @@ export default function BookingRowDetailsModal({
     try {
       const body = isUnassigned
         ? {
-            tollCharges:
-              settle.tollCharges === '' ? null : Number(settle.tollCharges),
-            parkingCharges:
-              settle.parkingCharges === '' ? null : Number(settle.parkingCharges),
+            tollCharges: billableCharge(settle.tollInclusion, settle.tollCharges),
+            parkingCharges: billableCharge(settle.parkingInclusion, settle.parkingCharges),
+            tollInclusion: resolveInclusion(settle.tollInclusion, settle.tollCharges),
+            parkingInclusion: resolveInclusion(settle.parkingInclusion, settle.parkingCharges),
             otherCharges: (() => {
               const items = otherChargeItemsPayload(settle.otherChargeItems)
               return items.length ? sumOtherChargeItems(items) : null
@@ -183,6 +197,14 @@ export default function BookingRowDetailsModal({
         driverAdvancePaid: moneyToInput(b.driverAdvancePaid ?? f.driverAdvancePaid),
         tollCharges: moneyToInput(json.data?.tollCharges ?? f.tollCharges),
         parkingCharges: moneyToInput(json.data?.parkingCharges ?? f.parkingCharges),
+        tollInclusion: resolveInclusion(
+          json.data?.tollInclusion ?? f.tollInclusion,
+          json.data?.tollCharges ?? f.tollCharges
+        ),
+        parkingInclusion: resolveInclusion(
+          json.data?.parkingInclusion ?? f.parkingInclusion,
+          json.data?.parkingCharges ?? f.parkingCharges
+        ),
         otherCharges: moneyToInput(json.data?.otherCharges ?? f.otherCharges),
         otherChargeItems: hydrateOtherChargeItems(
           json.data?.otherChargeItems ?? f.otherChargeItems,
@@ -272,12 +294,11 @@ export default function BookingRowDetailsModal({
               />
             </DetailItem>
             <DetailItem label="Travel">
-              {formatTravelRange(row.travelDate, row.travelEndDate)}
-              {row.travelTime ? (
-                <span className="block text-[11px] font-normal text-text-secondary">
-                  {row.travelTime}
-                </span>
-              ) : null}
+              <BookingDateTime
+                date={row.travelDate}
+                endDate={row.travelEndDate}
+                time={row.travelTime}
+              />
             </DetailItem>
             <DetailItem label="Total fare">
               <span className="text-[14px] font-semibold tabular-nums">
@@ -448,6 +469,8 @@ export default function BookingRowDetailsModal({
               driverAdvancePaid={settle.driverAdvancePaid}
               tollCharges={settle.tollCharges}
               parkingCharges={settle.parkingCharges}
+              tollInclusion={settle.tollInclusion}
+              parkingInclusion={settle.parkingInclusion}
               otherCharges={settle.otherCharges}
               otherChargeItems={settle.otherChargeItems}
               disabled={settleBusy}

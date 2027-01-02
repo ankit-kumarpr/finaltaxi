@@ -1,13 +1,14 @@
 import { useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Car, Eye, EyeOff, Lock, Mail, ArrowRight } from 'lucide-react'
+import { Car, Eye, EyeOff, Lock, User, ArrowRight } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
+import { getHomePath } from '../config/navigation'
 
 export default function Login() {
   const navigate = useNavigate()
   const location = useLocation()
-  const { login, isAuthenticated, bootstrapping } = useAuth()
-  const [email, setEmail] = useState('')
+  const { login, isAuthenticated, bootstrapping, user } = useAuth()
+  const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [errors, setErrors] = useState({})
@@ -25,13 +26,18 @@ export default function Login() {
   }
 
   if (isAuthenticated) {
-    return <Navigate to={from} replace />
+    return <Navigate to={from === '/' ? getHomePath(user) : from} replace />
   }
 
   const validate = () => {
     const next = {}
-    if (!email.trim()) next.email = 'Email is required'
-    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) next.email = 'Enter a valid email'
+    const value = identifier.trim()
+    if (!value) next.identifier = 'Email or username is required'
+    else if (value.includes('@')) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) next.identifier = 'Enter a valid email'
+    } else if (!/^[a-zA-Z0-9][a-zA-Z0-9._]{2,31}$/.test(value)) {
+      next.identifier = 'Enter a valid email or username'
+    }
     if (!password) next.password = 'Password is required'
     else if (password.length < 6) next.password = 'Password must be at least 6 characters'
     setErrors(next)
@@ -44,8 +50,8 @@ export default function Login() {
     if (!validate()) return
     setLoading(true)
     try {
-      await login(email.trim(), password)
-      navigate(from, { replace: true })
+      const nextUser = await login(identifier.trim(), password)
+      navigate(from === '/' ? getHomePath(nextUser) : from, { replace: true })
     } catch (err) {
       setFormError(err.message || 'Login failed. Please try again.')
     } finally {
@@ -129,7 +135,7 @@ export default function Login() {
           <div className="mb-8">
             <h2 className="text-[24px] font-semibold text-text tracking-tight">Welcome back</h2>
             <p className="text-[13px] text-text-secondary mt-1.5">
-              Enter your credentials to access the dashboard.
+              Sign in with your email or username.
             </p>
           </div>
 
@@ -141,24 +147,24 @@ export default function Login() {
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div>
-              <label htmlFor="email" className="form-label">Email address</label>
+              <label htmlFor="identifier" className="form-label">Email or username</label>
               <div className="relative">
-                <Mail size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary pointer-events-none z-[1]" />
+                <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-text-secondary pointer-events-none z-[1]" />
                 <input
-                  id="email"
-                  type="email"
-                  autoComplete="email"
-                  value={email}
+                  id="identifier"
+                  type="text"
+                  autoComplete="username"
+                  value={identifier}
                   onChange={(e) => {
-                    setEmail(e.target.value)
-                    if (errors.email) setErrors((x) => ({ ...x, email: undefined }))
+                    setIdentifier(e.target.value)
+                    if (errors.identifier) setErrors((x) => ({ ...x, identifier: undefined }))
                   }}
-                  placeholder="you@truewaytaxis.com"
+                  placeholder="Email or username"
                   style={{ paddingLeft: 42 }}
-                  className={`form-input h-11 text-[14px] ${errors.email ? 'border-danger focus:border-danger' : ''}`}
+                  className={`form-input h-11 text-[14px] ${errors.identifier ? 'border-danger focus:border-danger' : ''}`}
                 />
               </div>
-              {errors.email && <p className="form-error">{errors.email}</p>}
+              {errors.identifier && <p className="form-error">{errors.identifier}</p>}
             </div>
 
             <div>
@@ -196,7 +202,11 @@ export default function Login() {
             </div>
 
             <label className="flex items-center gap-2 cursor-pointer select-none pt-0.5">
-              <input type="checkbox" className="w-3.5 h-3.5 rounded border-border text-primary accent-primary" />
+              <input
+                type="checkbox"
+                defaultChecked
+                className="w-3.5 h-3.5 rounded border-border text-primary accent-primary"
+              />
               <span className="text-[12px] text-text-secondary">Remember me for 30 days</span>
             </label>
 

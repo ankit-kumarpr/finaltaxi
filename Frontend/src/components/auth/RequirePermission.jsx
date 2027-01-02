@@ -1,7 +1,7 @@
 import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../../context/AuthContext'
 import { canAccessNavItem } from '../../auth/permissions'
-import { getRouteAccess } from '../../config/navigation'
+import { getHomePath, getRouteAccess } from '../../config/navigation'
 
 export default function RequirePermission({ permissions, allowAuth, children }) {
   const { user, isSuperAdmin } = useAuth()
@@ -16,8 +16,14 @@ export default function RequirePermission({ permissions, allowAuth, children }) 
 
   if (!allowed) {
     if (children !== undefined) return null
-    // Profile is always allowed — avoids bounce loops when Dashboard is locked
-    const fallback = location.pathname === '/profile' ? '/login' : '/profile'
+    // Send the employee to a page they can actually open
+    const home = getHomePath(user)
+    const fallback =
+      location.pathname === '/profile'
+        ? '/login'
+        : home === location.pathname
+          ? '/profile'
+          : home
     return <Navigate to={fallback} replace state={{ from: location }} />
   }
 

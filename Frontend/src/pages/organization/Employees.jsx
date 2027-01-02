@@ -16,7 +16,7 @@ import { useListQuery } from '../../hooks/useListQuery'
 import {
   listStaff,
   deleteStaff,
-  updateStaff,
+  changeStaffStatus,
   exportStaffExcel,
   exportStaffPdf,
 } from '../../api/staff'
@@ -172,7 +172,7 @@ export default function Employees() {
       prev.map((r) => ((r._id || r.id) === id ? { ...r, status: nextStatus } : r))
     )
     try {
-      await updateStaff(id, { status: nextStatus })
+      await changeStaffStatus(id, nextStatus)
       addToast(`Marked ${nextStatus === 'ACTIVE' ? 'active' : 'inactive'}`, 'success')
     } catch (err) {
       setRows((prev) =>
@@ -231,7 +231,7 @@ export default function Employees() {
           <SearchInput
             value={searchInput}
             onChange={setSearchInput}
-            placeholder="Search name, email, phone..."
+            placeholder="Search name, username, email, phone..."
           />
         </div>
         <div className="flex flex-wrap gap-2 flex-1">
@@ -316,7 +316,9 @@ export default function Employees() {
                           <Avatar name={row.name} size="sm" />
                           <div>
                             <p className="text-[13px] font-medium text-text hover:text-primary">{row.name}</p>
-                            <p className="text-[11px] text-text-secondary">{row.email}</p>
+                            <p className="text-[11px] text-text-secondary">
+                              {row.username ? `@${row.username} · ` : ''}{row.email}
+                            </p>
                           </div>
                         </button>
                       </td>
@@ -330,7 +332,7 @@ export default function Employees() {
                         <StatusToggle
                           status={row.status || 'ACTIVE'}
                           busy={statusBusyId === id}
-                          disabled={!can('staff.edit')}
+                          disabled={!can('staff.status')}
                           onChange={(next) => handleStatusToggle(row, next)}
                         />
                       </td>

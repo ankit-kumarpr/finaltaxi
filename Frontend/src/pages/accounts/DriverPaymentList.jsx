@@ -11,7 +11,8 @@ import { useToast } from '../../context/ToastContext'
 import { useListQuery } from '../../hooks/useListQuery'
 import { listDriverPayouts } from '../../api/accounts'
 import { PAYMENT_METHOD_OPTIONS } from '../../api/payments'
-import { formatCurrency, formatTravelRange } from '../../utils/format'
+import { formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 /** Main list modes */
 const VIEW_TABS = [
@@ -375,7 +376,11 @@ export default function DriverPaymentList() {
                       <p className="text-[10px] text-text-secondary">{r.driverPhone || ''}</p>
                     </td>
                     <td className="px-3 py-2.5 text-[12px] whitespace-nowrap">
-                      {formatTravelRange(r.travelDate, r.travelEndDate)}
+                      <BookingDateTime
+                        date={r.travelDate}
+                        endDate={r.travelEndDate}
+                        time={r.pickupTime || r.travelTime}
+                      />
                     </td>
                     <td className="px-3 py-2.5 text-[12px] tabular-nums font-medium">
                       {formatCurrency(
@@ -446,9 +451,13 @@ export default function DriverPaymentList() {
                     <td className="px-3 py-2.5 text-[12px] whitespace-nowrap">
                       <p className="font-medium">{r.paymentDate || '—'}</p>
                       {r.travelDate ? (
-                        <p className="text-[10px] text-text-secondary mt-0.5">
-                          Travel {formatTravelRange(r.travelDate, r.travelEndDate)}
-                        </p>
+                        <div className="mt-1">
+                          <BookingDateTime
+                            date={r.travelDate}
+                            endDate={r.travelEndDate}
+                            time={r.pickupTime || r.travelTime}
+                          />
+                        </div>
                       ) : null}
                     </td>
                     <td className="px-3 py-2.5 text-[12px] min-w-0">

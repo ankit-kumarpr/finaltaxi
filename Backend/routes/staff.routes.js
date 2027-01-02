@@ -8,6 +8,7 @@ const {
     getStaffById,
     createStaff,
     updateStaff,
+    changeStaffStatus,
     deleteStaff,
     setStaffPermissions,
     exportStaffExcel,
@@ -24,6 +25,7 @@ router.get("/export.xlsx", requirePermission("staff.view"), exportStaffExcel);
 router.get("/export.pdf", requirePermission("staff.view"), exportStaffPdf);
 router.get("/:id", requirePermission("staff.view"), getStaffById);
 router.post("/", requirePermission("staff.create"), receiveEmployeeDocuments, createStaff);
+router.patch("/:id/status", requirePermission("staff.status", "staff.edit"), changeStaffStatus);
 router.patch("/:id", requirePermission("staff.edit"), receiveEmployeeDocuments, updateStaff);
 router.delete("/:id", requirePermission("staff.delete"), deleteStaff);
 router.put("/:id/permissions", requirePermission("staff.permissions"), setStaffPermissions);

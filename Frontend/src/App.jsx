@@ -4,6 +4,8 @@ import ProtectedRoute from './components/auth/ProtectedRoute'
 import RequirePermission from './components/auth/RequirePermission'
 import Dashboard from './pages/Dashboard'
 import Login from './pages/Login'
+import { useAuth } from './context/AuthContext'
+import { getHomePath } from './config/navigation'
 
 import LeadsList from './pages/leads/LeadsList'
 import LeadForm from './pages/leads/LeadForm'
@@ -62,6 +64,13 @@ import PackagesList from './pages/website/PackagesList'
 import PackageForm from './pages/website/PackageForm'
 import PackageDetail from './pages/website/PackageDetail'
 
+function HomeRedirect() {
+  const { user, isAuthenticated, bootstrapping } = useAuth()
+  if (bootstrapping) return null
+  if (!isAuthenticated) return <Navigate to="/login" replace />
+  return <Navigate to={getHomePath(user)} replace />
+}
+
 export default function App() {
   return (
     <Routes>
@@ -71,9 +80,7 @@ export default function App() {
         <Route element={<AdminLayout />}>
           <Route
             element={
-              <RequirePermission
-                permissions={['dashboard.view', 'leads.view', 'staff.view']}
-              />
+              <RequirePermission permissions={['dashboard.view']} />
             }
           >
             <Route index element={<Dashboard />} />
@@ -88,7 +95,7 @@ export default function App() {
             <Route element={<RequirePermission permissions={['leads.edit']} />}>
               <Route path="leads/:code/edit" element={<LeadForm />} />
             </Route>
-            <Route element={<RequirePermission permissions={['leads.view', 'leads.feedback']} />}>
+            <Route element={<RequirePermission permissions={['leads.feedback']} />}>
               <Route path="feedback" element={<FeedbackReport />} />
             </Route>
             <Route element={<RequirePermission permissions={['feedback_types.view']} />}>
@@ -97,10 +104,34 @@ export default function App() {
 
             <Route element={<RequirePermission permissions={['leads.view']} />}>
               <Route path="leads" element={<LeadsList />} />
+            </Route>
+            <Route
+              element={
+                <RequirePermission
+                  permissions={[
+                    'leads.view',
+                    'leads.inquiry',
+                    'leads.unassigned',
+                    'leads.assigned',
+                    'leads.completed',
+                    'leads.followups',
+                    'leads.quotations',
+                  ]}
+                />
+              }
+            >
               <Route path="leads/:code" element={<LeadDetail />} />
+            </Route>
+            <Route element={<RequirePermission permissions={['leads.inquiry']} />}>
               <Route path="bookings/quotation-sent" element={<QuotationSentList />} />
+            </Route>
+            <Route element={<RequirePermission permissions={['leads.unassigned']} />}>
               <Route path="bookings/unassigned" element={<UnassignedBookings />} />
+            </Route>
+            <Route element={<RequirePermission permissions={['leads.assigned']} />}>
               <Route path="bookings/assigned" element={<AssignedBookings />} />
+            </Route>
+            <Route element={<RequirePermission permissions={['leads.completed']} />}>
               <Route path="bookings/completed" element={<CompletedBookings />} />
             </Route>
 
@@ -121,7 +152,7 @@ export default function App() {
             <Route element={<RequirePermission permissions={['drivers.edit']} />}>
               <Route path="drivers/:code/edit" element={<DriverForm />} />
             </Route>
-            <Route element={<RequirePermission permissions={['drivers.convert', 'vendors.create']} />}>
+            <Route element={<RequirePermission permissions={['drivers.convert']} />}>
               <Route path="drivers/:driverCode/become-vendor" element={<VendorForm />} />
             </Route>
             <Route element={<RequirePermission permissions={['drivers.view']} />}>
@@ -152,7 +183,7 @@ export default function App() {
               <Route path="zones" element={<Zones />} />
             </Route>
 
-            <Route element={<RequirePermission permissions={['leads.view', 'leads.quotations']} />}>
+            <Route element={<RequirePermission permissions={['leads.quotations']} />}>
               <Route path="quotations" element={<QuotationsList />} />
             </Route>
 
@@ -166,23 +197,19 @@ export default function App() {
               <Route path="invoices" element={<InvoicesList />} />
             </Route>
 
-            <Route element={<RequirePermission permissions={['leads.payments', 'leads.view']} />}>
+            <Route element={<RequirePermission permissions={['leads.payments']} />}>
               <Route path="payments" element={<PaymentsList />} />
             </Route>
 
-            <Route
-              element={
-                <RequirePermission
-                  permissions={['accounts.view', 'leads.payments', 'leads.view']}
-                />
-              }
-            >
+            <Route element={<RequirePermission permissions={['accounts.view']} />}>
               <Route path="accounts" element={<PaymentDetails />} />
               <Route path="accounts/payment-details" element={<PaymentDetails />} />
               <Route path="accounts/complete-report" element={<AccountsCompleteReport />} />
-              <Route path="accounts/add-payment" element={<AddPayment />} />
               <Route path="accounts/driver-payments" element={<DriverPaymentList />} />
               <Route path="accounts/driver-payout" element={<DriverPayout />} />
+            </Route>
+            <Route element={<RequirePermission permissions={['leads.payments']} />}>
+              <Route path="accounts/add-payment" element={<AddPayment />} />
             </Route>
           </Route>
 
@@ -251,7 +278,7 @@ export default function App() {
         </Route>
       </Route>
 
-      <Route path="*" element={<Navigate to="/" replace />} />
+      <Route path="*" element={<HomeRedirect />} />
     </Routes>
   )
 }

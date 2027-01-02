@@ -1,13 +1,17 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Eye, EyeOff, Plus, Trash2 } from 'lucide-react'
 import PageHeader from '../../components/ui/PageHeader'
 import FormField from '../../components/ui/FormField'
 import { useToast } from '../../context/ToastContext'
+import { useAuth } from '../../context/AuthContext'
 import withFormReset from '../../components/ui/withFormReset'
-import { createStaff, updateStaff, getStaff, buildStaffFormData } from '../../api/staff'
+import PermissionMatrix from '../../components/permissions/PermissionMatrix'
+import { createStaff, updateStaff, getStaff, setStaffPermissions, buildStaffFormData } from '../../api/staff'
 import { listDepartments } from '../../api/departments'
 import { listDesignationsByDepartment } from '../../api/designations'
+import { getPermissionCatalog } from '../../api/permissions'
+import { overridesFromSelection } from '../../auth/permissions'
 
 const MAX_DOC_BYTES = 2 * 1024 * 1024
 const ALLOWED_DOC_TYPES = new Set([
@@ -21,6 +25,7 @@ const ALLOWED_DOC_TYPES = new Set([
 const emptyForm = {
   name: '',
   email: '',
+  username: '',
   phone: '',
   password: '',
   status: 'ACTIVE',
@@ -44,6 +49,8 @@ function EmployeeForm({ resetForm }) {
   const isEdit = Boolean(id)
   const navigate = useNavigate()
   const { addToast } = useToast()
+  const { can } = useAuth()
+  const canAssignPerms = can('staff.permissions')
 
   const [form, setForm] = useState(emptyForm)
   const [documents, setDocuments] = useState([newDocRow()])
@@ -55,6 +62,11 @@ function EmployeeForm({ resetForm }) {
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(isEdit)
   const [errors, setErrors] = useState({})
+  const [permGroups, setPermGroups] = useState([])
+  const [selectedPerms, setSelectedPerms] = useState([])
+  const [permLoading, setPermLoading] = useState(false)
+  const [isSuperEmployee, setIsSuperEmployee] = useState(false)
+  const [loadedDesignation, setLoadedDesignation] = useState('')
 
   useEffect(() => {
     listDepartments({ limit: 100 })
@@ -74,6 +86,7 @@ function EmployeeForm({ resetForm }) {
         setForm({
           name: emp.name || '',
           email: emp.email || '',
+          username: emp.username || '',
           phone: emp.phone || '',
           password: '',
           status: emp.status || 'ACTIVE',
@@ -96,6 +109,13 @@ function EmployeeForm({ resetForm }) {
         setExistingDocs(Array.isArray(emp.documents) ? emp.documents : [])
         setDocuments([newDocRow()])
         setRemoveDocumentIds([])
+        setIsSuperEmployee(Boolean(emp.isSuperAdmin))
+        setSelectedPerms([...(emp.permissions || [])])
+        setLoadedDesignation(
+          (typeof emp.designation === 'string'
+            ? emp.designation
+            : emp.designation?._id || emp.designation?.id) || ''
+        )
       } catch (err) {
         if (!cancelled) {
           addToast(err.message || 'Failed to load employee', 'error')
@@ -117,6 +137,39 @@ function EmployeeForm({ resetForm }) {
       .then((json) => setDesignations(Array.isArray(json.data) ? json.data : []))
       .catch(() => setDesignations([]))
   }, [form.department])
+
+  useEffect(() => {
+    if (!canAssignPerms) return undefined
+    let cancelled = false
+    ;(async () => {
+      setPermLoading(true)
+      try {
+        const json = await getPermissionCatalog()
+        if (!cancelled) setPermGroups(json.data?.groups || [])
+      } catch {
+        if (!cancelled) setPermGroups([])
+      } finally {
+        if (!cancelled) setPermLoading(false)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [canAssignPerms])
+
+  const designationBase = useMemo(() => {
+    const row = designations.find((d) => String(d._id || d.id) === String(form.designation))
+    return Array.isArray(row?.permissions) ? row.permissions : []
+  }, [designations, form.designation])
+
+  useEffect(() => {
+    if (!form.designation) {
+      if (!isEdit) setSelectedPerms([])
+      return
+    }
+    if (isEdit && String(form.designation) === String(loadedDesignation)) return
+    setSelectedPerms([...designationBase])
+  }, [form.designation, designationBase, isEdit, loadedDesignation])
 
   const set = (key, value) => {
     setForm((f) => ({ ...f, [key]: value }))
@@ -166,6 +219,10 @@ function EmployeeForm({ resetForm }) {
   const validate = () => {
     const next = {}
     if (!form.name.trim()) next.name = 'Required'
+    if (!form.username.trim()) next.username = 'Required'
+    else if (!/^[a-zA-Z0-9][a-zA-Z0-9._]{2,31}$/.test(form.username.trim())) {
+      next.username = '3–32 letters, numbers, dot or underscore'
+    }
     if (!form.phone.trim()) next.phone = 'Required'
     else if (!/^\d{10}$/.test(form.phone.trim())) next.phone = 'Must be exactly 10 digits'
     if (!isEdit) {
@@ -216,6 +273,7 @@ function EmployeeForm({ resetForm }) {
       const payload = buildStaffFormData({
         name: form.name.trim(),
         email: isEdit ? undefined : form.email.trim(),
+        username: form.username.trim(),
         phone: form.phone.trim(),
         password: form.password || undefined,
         status: form.status || undefined,
@@ -230,10 +288,17 @@ function EmployeeForm({ resetForm }) {
         },
         documents: docsToUpload,
         removeDocumentIds: isEdit ? removeDocumentIds : undefined,
+        ...(canAssignPerms && !isSuperEmployee
+          ? overridesFromSelection(designationBase, selectedPerms)
+          : {}),
       })
 
       if (isEdit) {
         await updateStaff(id, payload)
+        if (canAssignPerms && !isSuperEmployee) {
+          const { grant, deny } = overridesFromSelection(designationBase, selectedPerms)
+          await setStaffPermissions(id, { grant, deny })
+        }
         addToast('Employee updated', 'success')
         resetForm()
       } else {
@@ -258,8 +323,8 @@ function EmployeeForm({ resetForm }) {
         title={isEdit ? 'Edit Employee' : 'Register Employee'}
         subtitle={
           isEdit
-            ? 'Update staff details, role and documents.'
-            : 'Create a staff account with role, address and documents.'
+            ? 'Update staff details, role, documents and module permissions.'
+            : 'Create a staff account with role, address, documents and permissions.'
         }
         actions={
           <button
@@ -304,6 +369,20 @@ function EmployeeForm({ resetForm }) {
                 onChange={(e) => set('email', e.target.value)}
                 placeholder="name@company.com"
                 disabled={isEdit}
+              />
+            </FormField>
+            <FormField
+              label="Username"
+              required
+              error={errors.username}
+              helper="Used to sign in, along with email"
+            >
+              <input
+                className={`form-input ${errors.username ? 'border-danger' : ''}`}
+                value={form.username}
+                onChange={(e) => set('username', e.target.value.replace(/\s/g, ''))}
+                placeholder="e.g. rahul.ops"
+                autoComplete="off"
               />
             </FormField>
             <FormField
@@ -503,6 +582,34 @@ function EmployeeForm({ resetForm }) {
             ))}
           </div>
         </div>
+
+        {canAssignPerms && !isSuperEmployee ? (
+          <div className="card p-5">
+            <h3 className="text-[15px] font-semibold text-text mb-1">Permissions</h3>
+            <p className="text-[12px] text-text-secondary mb-4">
+              Tick only the options this employee should see and use. Unchecked options stay hidden.
+            </p>
+            {permLoading ? (
+              <p className="text-[13px] text-text-secondary py-4">Loading permission options…</p>
+            ) : (
+              <PermissionMatrix
+                mode="effective"
+                groups={permGroups}
+                selectedKeys={selectedPerms}
+                onChangeSelected={setSelectedPerms}
+                disabled={saving}
+              />
+            )}
+          </div>
+        ) : null}
+
+        {isSuperEmployee ? (
+          <div className="card p-5">
+            <p className="text-[13px] text-text-secondary">
+              Super admin already has every module option.
+            </p>
+          </div>
+        ) : null}
 
         <div className="flex justify-end gap-2">
           <button

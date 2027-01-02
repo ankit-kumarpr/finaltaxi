@@ -22,19 +22,18 @@ const registerValidator = [
     ...addressValidation,
 ];
 
-// Admin/Vendor: email. Driver: email or mobile number (same field name "email")
 const loginValidator = [
-    body("email").notEmpty().withMessage("Email or mobile number is required").bail()
-        .custom((value) => {
-            const v = String(value || "").trim();
-            const isEmail = /\S+@\S+\.\S+/.test(v);
-            const isMobile = /^[0-9+\-\s]{8,15}$/.test(v);
-            if (!isEmail && !isMobile) {
-                throw new Error("Provide a valid email or mobile number");
-            }
-            return true;
-        }),
+    body("email").optional({ values: "falsy" }).isString(),
+    body("identifier").optional({ values: "falsy" }).isString(),
+    body("username").optional({ values: "falsy" }).isString(),
     body("password").notEmpty().withMessage("Password is required"),
+    body("email").custom((_, { req }) => {
+        const value = String(req.body?.identifier || req.body?.email || req.body?.username || "").trim();
+        if (!value) {
+            throw new Error("Email or username is required");
+        }
+        return true;
+    }),
 ];
 
 module.exports = {

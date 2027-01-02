@@ -250,7 +250,7 @@ router.use(authenticate, authorize("ADMIN"));
 
 router.get(
     "/dashboard",
-    requirePermission("dashboard.view", "leads.view", "staff.view"),
+    requirePermission("dashboard.view"),
     getDashboard
 );
 
@@ -273,7 +273,7 @@ router.use("/api-settings", require("./apiSettings.routes"));
 router.post("/departments/create", requirePermission("departments.create"), createDepartment);
 router.get(
     "/departments/list",
-    requirePermission("departments.view", "staff.view", "staff.create", "staff.edit"),
+    requirePermission("departments.view", "designations.view", "staff.view", "staff.create", "staff.edit"),
     getDepartments
 );
 router.get("/departments/details/:id", requirePermission("departments.view"), getDepartmentById);
@@ -379,7 +379,7 @@ router.patch(
 );
 router.post(
     "/drivers/:code/convert",
-    requirePermission("drivers.convert", "vendors.create"),
+    requirePermission("drivers.convert"),
     receiveVendorDocuments,
     convertDriverToVendor
 );
@@ -442,7 +442,11 @@ router.get(
         "trips.edit",
         "leads.view",
         "leads.create",
-        "leads.edit"
+        "leads.edit",
+        "leads.inquiry",
+        "leads.unassigned",
+        "leads.assigned",
+        "leads.completed"
     ),
     getTripTypes
 );
@@ -456,7 +460,7 @@ router.delete("/trip-types/:id", requirePermission("trip_types.delete"), deleteT
 router.post("/feedback-types/create", requirePermission("feedback_types.create"), createFeedbackType);
 router.get(
     "/feedback-types/list",
-    requirePermission("feedback_types.view", "leads.view", "leads.feedback", "leads.edit"),
+    requirePermission("feedback_types.view", "leads.feedback"),
     getFeedbackTypes
 );
 router.get("/feedback-types/details/:id", requirePermission("feedback_types.view"), getFeedbackTypeById);
@@ -466,13 +470,13 @@ router.delete("/feedback-types/:id", requirePermission("feedback_types.delete"),
 
 // ─── Lead feedback ───────────────────────────────────────────────────────────
 
-router.get("/feedback/summary", requirePermission("leads.view", "leads.feedback"), getFeedbackSummary);
-router.get("/feedback/list", requirePermission("leads.view", "leads.feedback"), listFeedback);
-router.get("/feedback/lead-lookup", requirePermission("leads.feedback", "leads.edit", "leads.view"), lookupLead);
-router.post("/feedback/create", requirePermission("leads.feedback", "leads.edit"), createLeadFeedback);
-router.get("/feedback/details/:id", requirePermission("leads.view", "leads.feedback"), getFeedbackById);
-router.patch("/feedback/update/:id", requirePermission("leads.feedback", "leads.edit"), updateLeadFeedback);
-router.delete("/feedback/:id", requirePermission("leads.feedback", "leads.edit"), deleteLeadFeedback);
+router.get("/feedback/summary", requirePermission("leads.feedback"), getFeedbackSummary);
+router.get("/feedback/list", requirePermission("leads.feedback"), listFeedback);
+router.get("/feedback/lead-lookup", requirePermission("leads.feedback"), lookupLead);
+router.post("/feedback/create", requirePermission("leads.feedback"), createLeadFeedback);
+router.get("/feedback/details/:id", requirePermission("leads.feedback"), getFeedbackById);
+router.patch("/feedback/update/:id", requirePermission("leads.feedback"), updateLeadFeedback);
+router.delete("/feedback/:id", requirePermission("leads.feedback"), deleteLeadFeedback);
 
 // ─── Zones (company + bank details, employee assignment) ───────────────────────
 
@@ -533,69 +537,97 @@ router.get(
 );
 router.get("/leads/stats", requirePermission("leads.view"), getLeadStats);
 router.get("/leads/reports/summary", requirePermission("leads.view"), getLeadStats);
-router.get("/leads/follow-ups/upcoming", requirePermission("leads.view", "leads.followups"), getUpcomingFollowUps);
-router.get("/leads/follow-ups/overdue", requirePermission("leads.view", "leads.followups"), getOverdueFollowUps);
-router.get("/leads/follow-ups/due", requirePermission("leads.view", "leads.followups"), getDueFollowUps);
-router.get("/leads/list", requirePermission("leads.view"), getLeads);
+router.get("/leads/follow-ups/upcoming", requirePermission("leads.followups"), getUpcomingFollowUps);
+router.get("/leads/follow-ups/overdue", requirePermission("leads.followups"), getOverdueFollowUps);
+router.get("/leads/follow-ups/due", requirePermission("leads.followups"), getDueFollowUps);
+router.get(
+    "/leads/list",
+    requirePermission("leads.view", "leads.inquiry", "leads.unassigned", "leads.assigned", "leads.completed"),
+    getLeads
+);
 router.get("/leads/export.xlsx", requirePermission("leads.view"), exportLeadsExcel);
 router.get("/leads/export.pdf", requirePermission("leads.view"), exportLeadsPdf);
-router.get("/leads/details/:code", requirePermission("leads.view"), getLeadById);
+router.get(
+    "/leads/details/:code",
+    requirePermission(
+        "leads.view",
+        "leads.inquiry",
+        "leads.unassigned",
+        "leads.assigned",
+        "leads.completed",
+        "leads.followups",
+        "leads.quotations"
+    ),
+    getLeadById
+);
 router.patch("/leads/update/:code", requirePermission("leads.edit"), updateLead);
 router.patch(
     "/leads/:code/status",
-    requirePermission("leads.status", "leads.bookings_cancel", "leads.edit"),
+    requirePermission("leads.status", "leads.bookings_cancel"),
     changeLeadStatusEndpoint
 );
-router.get("/leads/:code/activity", requirePermission("leads.view"), getLeadActivity);
+router.get(
+    "/leads/:code/activity",
+    requirePermission(
+        "leads.view",
+        "leads.inquiry",
+        "leads.unassigned",
+        "leads.assigned",
+        "leads.completed",
+        "leads.followups",
+        "leads.quotations"
+    ),
+    getLeadActivity
+);
 router.post(
     "/leads/:code/convert",
-    requirePermission("leads.convert", "customers.create"),
+    requirePermission("leads.convert"),
     convertLeadToCustomer
 );
 router.delete("/leads/:code", requirePermission("leads.delete"), deleteLead);
 
 // Follow-ups
-router.get("/leads/:code/feedback", requirePermission("leads.view", "leads.feedback"), listFeedback);
-router.post("/leads/:code/feedback", requirePermission("leads.feedback", "leads.edit"), createLeadFeedback);
-router.get("/leads/:code/follow-ups", requirePermission("leads.view", "leads.followups"), listFollowUps);
-router.post("/leads/:code/follow-ups", requirePermission("leads.followups", "leads.edit"), createFollowUp);
+router.get("/leads/:code/feedback", requirePermission("leads.feedback"), listFeedback);
+router.post("/leads/:code/feedback", requirePermission("leads.feedback"), createLeadFeedback);
+router.get("/leads/:code/follow-ups", requirePermission("leads.followups"), listFollowUps);
+router.post("/leads/:code/follow-ups", requirePermission("leads.followups"), createFollowUp);
 router.patch(
     "/leads/:code/follow-ups/:followUpId",
-    requirePermission("leads.followups", "leads.edit"),
+    requirePermission("leads.followups"),
     updateFollowUp
 );
 router.delete(
     "/leads/:code/follow-ups/:followUpId",
-    requirePermission("leads.followups", "leads.edit"),
+    requirePermission("leads.followups"),
     deleteFollowUp
 );
 router.post(
     "/leads/:code/follow-ups/:followUpId/complete",
-    requirePermission("leads.followups", "leads.edit"),
+    requirePermission("leads.followups"),
     completeFollowUp
 );
 router.post(
     "/leads/:code/follow-ups/:followUpId/reschedule",
-    requirePermission("leads.followups", "leads.edit"),
+    requirePermission("leads.followups"),
     rescheduleFollowUp
 );
 
 // Global quotations / invoices (all leads)
 router.get(
     "/quotations",
-    requirePermission("leads.view", "leads.quotations"),
+    requirePermission("leads.quotations"),
     listAllQuotations
 );
 router.get(
     "/invoices",
-    requirePermission("leads.view", "leads.bookings_confirm", "invoices.view"),
+    requirePermission("leads.bookings_confirm", "invoices.view"),
     listAllInvoices
 );
 
 // Payment records (lead/booking money — not accounts desk)
 router.get(
     "/payments",
-    requirePermission("leads.payments", "leads.view"),
+    requirePermission("leads.payments"),
     listAllPayments
 );
 router.post(
@@ -607,54 +639,54 @@ router.post(
 // Accounts — payment details desk
 router.get(
     "/accounts/payment-details",
-    requirePermission("accounts.view", "leads.payments", "leads.view"),
+    requirePermission("accounts.view"),
     listPaymentDetails
 );
 router.get(
     "/accounts/payment-details/export.xlsx",
-    requirePermission("accounts.export", "accounts.view"),
+    requirePermission("accounts.export"),
     exportPaymentDetailsExcel
 );
 router.get(
     "/accounts/payment-details/export.pdf",
-    requirePermission("accounts.export", "accounts.view"),
+    requirePermission("accounts.export"),
     exportPaymentDetailsPdf
 );
 router.get(
     "/accounts/trips/search",
-    requirePermission("accounts.view", "leads.payments", "leads.view"),
+    requirePermission("accounts.view", "leads.payments"),
     searchPayableTrips
 );
 router.get(
     "/accounts/driver-payments",
-    requirePermission("accounts.view", "leads.payments", "leads.view"),
+    requirePermission("accounts.view"),
     listDriverPayouts
 );
 router.get(
     "/accounts/complete-report",
-    requirePermission("accounts.view", "leads.payments", "leads.view"),
+    requirePermission("accounts.view"),
     listCompleteReport
 );
 router.get(
     "/accounts/complete-report/export.xlsx",
-    requirePermission("accounts.export", "accounts.view"),
+    requirePermission("accounts.export"),
     exportCompleteReportExcel
 );
 router.post(
     "/accounts/driver-payout",
-    requirePermission("accounts.view", "leads.payments"),
+    requirePermission("accounts.view"),
     receiveLeadDocument,
     recordDriverPayout
 );
 router.put(
     "/accounts/driver-payout/:bookingId/entries/:entryId",
-    requirePermission("accounts.view", "leads.payments"),
+    requirePermission("accounts.view"),
     receiveLeadDocument,
     updateDriverPayoutEntry
 );
 router.post(
     "/accounts/driver-payout/:bookingId/unlock",
-    requirePermission("accounts.view", "leads.payments"),
+    requirePermission("accounts.lock"),
     unlockDriverPayout
 );
 
@@ -669,79 +701,83 @@ router.post("/notifications/:id/read", markRead);
 router.delete("/notifications/:id", deleteNotification);
 
 // Quotations
-router.get("/leads/:code/quotations", requirePermission("leads.view", "leads.quotations"), listQuotations);
-router.post("/leads/:code/quotations", requirePermission("leads.quotations", "leads.edit"), createQuotation);
+router.get(
+    "/leads/:code/quotations",
+    requirePermission("leads.quotations", "leads.inquiry", "leads.view"),
+    listQuotations
+);
+router.post("/leads/:code/quotations", requirePermission("leads.quotations"), createQuotation);
 router.get(
     "/leads/:code/quotations/:quotationId",
-    requirePermission("leads.view", "leads.quotations"),
+    requirePermission("leads.quotations", "leads.inquiry", "leads.view"),
     getQuotation
 );
 router.patch(
     "/leads/:code/quotations/:quotationId",
-    requirePermission("leads.quotations", "leads.edit"),
+    requirePermission("leads.quotations"),
     updateQuotationDraft
 );
 router.delete(
     "/leads/:code/quotations/:quotationId",
-    requirePermission("leads.quotations_delete", "leads.quotations", "leads.edit"),
+    requirePermission("leads.quotations_delete"),
     deleteQuotationDraft
 );
 router.post(
     "/leads/:code/quotations/:quotationId/duplicate",
-    requirePermission("leads.quotations", "leads.edit"),
+    requirePermission("leads.quotations"),
     duplicateQuotation
 );
 router.post(
     "/leads/:code/quotations/:quotationId/pdf",
-    requirePermission("leads.quotations", "leads.view"),
+    requirePermission("leads.quotations", "leads.inquiry"),
     generatePdf
 );
 router.get(
     "/leads/:code/quotations/:quotationId/pdf",
-    requirePermission("leads.quotations", "leads.view"),
+    requirePermission("leads.quotations", "leads.inquiry"),
     downloadPdf
 );
 router.post(
     "/leads/:code/quotations/:quotationId/send",
-    requirePermission("leads.quotations_send", "leads.quotations", "leads.edit"),
+    requirePermission("leads.quotations_send"),
     sendQuotation
 );
 router.post(
     "/leads/:code/quotations/:quotationId/accept",
-    requirePermission("leads.quotations", "leads.edit"),
+    requirePermission("leads.quotations_accept"),
     acceptQuotation
 );
 router.post(
     "/leads/:code/quotations/:quotationId/reject",
-    requirePermission("leads.quotations", "leads.edit"),
+    requirePermission("leads.quotations"),
     rejectQuotation
 );
 router.get(
     "/leads/:code/quotations/:quotationId/communications",
-    requirePermission("leads.view", "leads.quotations"),
+    requirePermission("leads.quotations", "leads.inquiry"),
     listCommunications
 );
 
 // Booking workflow (through confirmation only)
 router.post(
     "/leads/:code/approve-customer",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("leads.bookings_confirm"),
     approveCustomer
 );
 router.post(
     "/leads/:code/final-trip",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("leads.bookings_confirm"),
     saveFinalTripDetails
 );
 router.post(
     "/leads/:code/documents",
-    requirePermission("leads.edit", "leads.bookings_confirm"),
+    requirePermission("leads.bookings_confirm"),
     receiveLeadDocument,
     uploadLeadDocument
 );
 router.post(
     "/leads/:code/payment-config",
-    requirePermission("leads.payments", "leads.bookings_confirm"),
+    requirePermission("leads.payments"),
     configurePayment
 );
 router.post(
@@ -757,7 +793,14 @@ router.patch(
 );
 router.get(
     "/leads/:code/payments/summary",
-    requirePermission("leads.view", "leads.payments"),
+    requirePermission(
+        "leads.payments",
+        "leads.inquiry",
+        "leads.unassigned",
+        "leads.assigned",
+        "leads.completed",
+        "leads.view"
+    ),
     getPaymentSummary
 );
 router.post(
@@ -768,94 +811,104 @@ router.post(
 
 router.post(
     "/leads/:code/assign-fleet",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("leads.assign"),
     assignFleet
 );
 router.patch(
     "/leads/:code/fleet-fare",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("leads.assign"),
     updateFleetDriverFare
 );
 router.post(
     "/leads/:code/start-trip",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("leads.assign"),
     startTrip
 );
 router.post(
     "/leads/:code/complete-trip",
-    requirePermission("leads.bookings_complete", "leads.bookings_confirm", "leads.edit"),
+    requirePermission("leads.bookings_complete"),
     completeTrip
 );
 
 router.get(
     "/leads/:code/invoices",
-    requirePermission("leads.view", "leads.bookings_confirm"),
+    requirePermission("invoices.view", "leads.completed"),
     listInvoices
 );
 router.post(
     "/leads/:code/invoices",
-    requirePermission("invoices.create", "leads.bookings_confirm", "leads.edit"),
+    requirePermission("invoices.create"),
     createInvoice
 );
 router.get(
     "/leads/:code/invoices/:invoiceId/pdf",
-    requirePermission("leads.view", "leads.bookings_confirm"),
+    requirePermission("invoices.view", "leads.completed"),
     downloadInvoicePdf
 );
 router.get(
     "/leads/:code/invoices/:invoiceId",
-    requirePermission("leads.view", "leads.bookings_confirm"),
+    requirePermission("invoices.view", "leads.completed"),
     getInvoice
 );
 router.patch(
     "/leads/:code/invoices/:invoiceId",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("invoices.create"),
     updateInvoice
 );
 router.delete(
     "/leads/:code/invoices/:invoiceId",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("invoices.create"),
     deleteInvoice
 );
 router.post(
     "/leads/:code/invoices/:invoiceId/send",
-    requirePermission("leads.bookings_confirm", "leads.edit"),
+    requirePermission("invoices.create"),
     sendInvoice
 );
 
 router.get(
     "/leads/:code/razorpay/status",
-    requirePermission("leads.payments", "leads.bookings_confirm", "leads.view"),
+    requirePermission("leads.payments"),
     getRazorpayStatus
 );
 router.post(
     "/leads/:code/razorpay/order",
-    requirePermission("leads.payments", "leads.bookings_confirm"),
+    requirePermission("leads.payments"),
     createRazorpayOrder
 );
 router.post(
     "/leads/:code/razorpay/verify",
-    requirePermission("leads.payments", "leads.bookings_confirm"),
+    requirePermission("leads.payments"),
     verifyRazorpayPayment
 );
 router.post(
     "/leads/:code/payment-qr/send",
-    requirePermission("leads.payments", "leads.bookings_confirm"),
+    requirePermission("leads.payments"),
     sendPaymentQr
 );
 router.get(
     "/leads/:code/payment-qr/status",
-    requirePermission("leads.payments", "leads.bookings_confirm", "leads.view"),
+    requirePermission("leads.payments"),
     getPaymentQrStatus
 );
 router.get(
     "/leads/:code/booking",
-    requirePermission("leads.view", "leads.bookings_confirm"),
+    requirePermission(
+        "leads.view",
+        "leads.inquiry",
+        "leads.unassigned",
+        "leads.assigned",
+        "leads.completed",
+        "leads.bookings_confirm",
+        "leads.assign",
+        "leads.payments",
+        "invoices.view"
+    ),
     getBookingForLead
 );
 router.get(
     "/leads/:code/boarding-pass",
-    requirePermission("leads.view", "leads.bookings_confirm"),
+    requirePermission("leads.assigned", "leads.completed", "leads.view"),
     downloadBoardingPass
 );
 

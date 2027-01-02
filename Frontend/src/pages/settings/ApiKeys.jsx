@@ -89,6 +89,9 @@ export default function ApiKeys() {
   const [driverDetailsTemplateId, setDriverDetailsTemplateId] = useState('6b2ce424b0d1c85f8b0ac792')
   const [customerDetailsTemplateId, setCustomerDetailsTemplateId] = useState('6b2ce500709c61264e02c384')
   const [bookingCancellationTemplateId, setBookingCancellationTemplateId] = useState('6b2cd05c86244d30dd0ffdc2')
+  const [quotationTemplateId, setQuotationTemplateId] = useState('')
+  const [invoiceSmsTemplateId, setInvoiceSmsTemplateId] = useState('')
+  const [paymentSmsTemplateId, setPaymentSmsTemplateId] = useState('')
 
   const [whatsappToken, setWhatsappToken] = useState('')
   const [hasWhatsappToken, setHasWhatsappToken] = useState(false)
@@ -101,6 +104,8 @@ export default function ApiKeys() {
   const [bookingCancelledTemplate, setBookingCancelledTemplate] = useState('booking_cancelled')
   const [tripCancelledTemplate, setTripCancelledTemplate] = useState('trip_cancelled')
   const [tripCompletedTemplate, setTripCompletedTemplate] = useState('trip_completed')
+  const [invoiceWhatsappTemplate, setInvoiceWhatsappTemplate] = useState('')
+  const [paymentWhatsappTemplate, setPaymentWhatsappTemplate] = useState('')
 
   const [idSeries, setIdSeries] = useState(emptySeries)
   const [snapshot, setSnapshot] = useState(null)
@@ -123,6 +128,9 @@ export default function ApiKeys() {
     setDriverDetailsTemplateId(data?.msg91?.driverDetailsTemplateId || '6b2ce424b0d1c85f8b0ac792')
     setCustomerDetailsTemplateId(data?.msg91?.customerDetailsTemplateId || '6b2ce500709c61264e02c384')
     setBookingCancellationTemplateId(data?.msg91?.bookingCancellationTemplateId || '6b2cd05c86244d30dd0ffdc2')
+    setQuotationTemplateId(data?.msg91?.quotationTemplateId || '')
+    setInvoiceSmsTemplateId(data?.msg91?.invoiceTemplateId || '')
+    setPaymentSmsTemplateId(data?.msg91?.paymentTemplateId || '')
     setHasWhatsappToken(Boolean(data?.whatsapp?.hasToken))
     setWhatsappTokenHint(data?.whatsapp?.tokenHint || '')
     setWhatsappToken('')
@@ -134,6 +142,8 @@ export default function ApiKeys() {
     setBookingCancelledTemplate(data?.whatsapp?.bookingCancelledTemplate || 'booking_cancelled')
     setTripCancelledTemplate(data?.whatsapp?.tripCancelledTemplate || 'trip_cancelled')
     setTripCompletedTemplate(data?.whatsapp?.tripCompletedTemplate || 'trip_completed')
+    setInvoiceWhatsappTemplate(data?.whatsapp?.invoiceTemplate || '')
+    setPaymentWhatsappTemplate(data?.whatsapp?.paymentTemplate || '')
     setIdSeries({
       employee: {
         prefix: 'TW',
@@ -238,6 +248,9 @@ export default function ApiKeys() {
           driverDetailsTemplateId: driverDetailsTemplateId.trim(),
           customerDetailsTemplateId: customerDetailsTemplateId.trim(),
           bookingCancellationTemplateId: bookingCancellationTemplateId.trim(),
+          quotationTemplateId: quotationTemplateId.trim(),
+          invoiceTemplateId: invoiceSmsTemplateId.trim(),
+          paymentTemplateId: paymentSmsTemplateId.trim(),
         },
         whatsapp: {
           phoneNumberId: whatsappPhoneNumberId.trim(),
@@ -248,6 +261,8 @@ export default function ApiKeys() {
           bookingCancelledTemplate: bookingCancelledTemplate.trim(),
           tripCancelledTemplate: tripCancelledTemplate.trim(),
           tripCompletedTemplate: tripCompletedTemplate.trim(),
+          invoiceTemplate: invoiceWhatsappTemplate.trim(),
+          paymentTemplate: paymentWhatsappTemplate.trim(),
         },
         idSeries: {
           employee: {
@@ -426,6 +441,18 @@ export default function ApiKeys() {
                 <p className="text-[11px] text-text-secondary mb-0.5">Booking cancellation</p>
                 <p className="text-[13px] font-medium break-all">{bookingCancellationTemplateId || '—'}</p>
               </div>
+              <div>
+                <p className="text-[11px] text-text-secondary mb-0.5">Quotation SMS</p>
+                <p className="text-[13px] font-medium break-all">{quotationTemplateId || 'Not set'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-text-secondary mb-0.5">Invoice SMS</p>
+                <p className="text-[13px] font-medium break-all">{invoiceSmsTemplateId || 'Not set'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-text-secondary mb-0.5">Payment SMS</p>
+                <p className="text-[13px] font-medium break-all">{paymentSmsTemplateId || 'Not set'}</p>
+              </div>
             </div>
           </div>
 
@@ -467,6 +494,14 @@ export default function ApiKeys() {
               <div>
                 <p className="text-[11px] text-text-secondary mb-0.5">Trip completed</p>
                 <p className="text-[13px] font-medium break-all">{tripCompletedTemplate || '—'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-text-secondary mb-0.5">Invoice WhatsApp</p>
+                <p className="text-[13px] font-medium break-all">{invoiceWhatsappTemplate || 'Not set'}</p>
+              </div>
+              <div>
+                <p className="text-[11px] text-text-secondary mb-0.5">Payment WhatsApp</p>
+                <p className="text-[13px] font-medium break-all">{paymentWhatsappTemplate || 'Not set'}</p>
               </div>
             </div>
           </div>
@@ -652,6 +687,42 @@ export default function ApiKeys() {
                   autoComplete="off"
                 />
               </FormField>
+              <FormField
+                label="Quotation SMS template ID"
+                helper="Needed to send quotation SMS. Leave blank until the MSG91/DLT template is approved."
+              >
+                <input
+                  className="form-input"
+                  value={quotationTemplateId}
+                  onChange={(e) => setQuotationTemplateId(e.target.value)}
+                  disabled={saving}
+                  autoComplete="off"
+                />
+              </FormField>
+              <FormField
+                label="Invoice SMS template ID"
+                helper="Needed to send invoice SMS."
+              >
+                <input
+                  className="form-input"
+                  value={invoiceSmsTemplateId}
+                  onChange={(e) => setInvoiceSmsTemplateId(e.target.value)}
+                  disabled={saving}
+                  autoComplete="off"
+                />
+              </FormField>
+              <FormField
+                label="Payment SMS template ID"
+                helper="Needed to send payment QR SMS."
+              >
+                <input
+                  className="form-input"
+                  value={paymentSmsTemplateId}
+                  onChange={(e) => setPaymentSmsTemplateId(e.target.value)}
+                  disabled={saving}
+                  autoComplete="off"
+                />
+              </FormField>
             </div>
           </div>
 
@@ -739,6 +810,30 @@ export default function ApiKeys() {
                   className="form-input"
                   value={tripCompletedTemplate}
                   onChange={(e) => setTripCompletedTemplate(e.target.value)}
+                  disabled={saving}
+                  autoComplete="off"
+                />
+              </FormField>
+              <FormField
+                label="Invoice WhatsApp template"
+                helper="Approved template name for invoice PDF. Leave blank until Meta approves it."
+              >
+                <input
+                  className="form-input"
+                  value={invoiceWhatsappTemplate}
+                  onChange={(e) => setInvoiceWhatsappTemplate(e.target.value)}
+                  disabled={saving}
+                  autoComplete="off"
+                />
+              </FormField>
+              <FormField
+                label="Payment WhatsApp template"
+                helper="Approved template name for payment QR / link."
+              >
+                <input
+                  className="form-input"
+                  value={paymentWhatsappTemplate}
+                  onChange={(e) => setPaymentWhatsappTemplate(e.target.value)}
                   disabled={saving}
                   autoComplete="off"
                 />

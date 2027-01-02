@@ -17,7 +17,8 @@ import {
   exportPaymentDetailsPdf,
 } from '../../api/accounts'
 import { PAYMENT_METHOD_OPTIONS } from '../../api/payments'
-import { formatCurrency, formatTravelRange } from '../../utils/format'
+import { formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 const CHANNEL_OPTIONS = [
   { value: 'online', label: 'Online only' },
@@ -192,7 +193,7 @@ export default function PaymentDetails() {
   }
 
   const handleExport = async (kind) => {
-    if (!(can('accounts.export') || can('accounts.view'))) {
+    if (!can('accounts.export')) {
       addToast('No export permission', 'error')
       return
     }
@@ -221,13 +222,15 @@ export default function PaymentDetails() {
             <Link to="/accounts/driver-payments" className="btn btn-secondary">
               Driver payments
             </Link>
+            {can('leads.payments') ? (
             <Link to="/accounts/add-payment" className="btn btn-primary">
               + Add payment
             </Link>
+            ) : null}
             <button type="button" className="btn btn-secondary" onClick={load} title="Refresh">
               <RefreshCw size={14} />
             </button>
-            {(can('accounts.export') || can('accounts.view')) && (
+            {can('accounts.export') && (
               <>
                 <button
                   type="button"
@@ -383,9 +386,13 @@ export default function PaymentDetails() {
                         {r.transactionReference || '—'}
                       </p>
                       {r.travelDate ? (
-                        <p className="text-[10px] text-text-secondary mt-0.5">
-                          Travel {formatTravelRange(r.travelDate, r.travelEndDate)}
-                        </p>
+                        <div className="mt-1">
+                          <BookingDateTime
+                            date={r.travelDate}
+                            endDate={r.travelEndDate}
+                            time={r.pickupTime || r.travelTime}
+                          />
+                        </div>
                       ) : null}
                     </td>
                     <td className="px-3 py-2.5 text-[12px] min-w-0">

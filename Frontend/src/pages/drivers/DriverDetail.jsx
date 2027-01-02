@@ -92,7 +92,7 @@ export default function DriverDetail() {
     .filter(Boolean)
     .join(', ')
   const becameVendor = Boolean(driver.convertedVendor?.code || driver.becameVendor)
-  const canConvert = can('drivers.convert') || can('vendors.create')
+  const canConvert = can('drivers.convert')
 
   const setVerification = async (verificationStatus) => {
     setVerifying(true)

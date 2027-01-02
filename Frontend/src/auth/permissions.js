@@ -17,6 +17,16 @@ export function hasPermission(user, required) {
   return needed.some((key) => owned.has(String(key).toLowerCase()))
 }
 
+/** Turn checkbox selection into grant/deny against a designation template. */
+export function overridesFromSelection(baseKeys, selectedKeys) {
+  const base = new Set(normalizePermissions(baseKeys))
+  const selected = new Set(normalizePermissions(selectedKeys))
+  return {
+    grant: [...selected].filter((key) => !base.has(key)),
+    deny: [...base].filter((key) => !selected.has(key)),
+  }
+}
+
 export function hasAllPermissions(user, required) {
   if (!user) return false
   if (user.isSuperAdmin) return true

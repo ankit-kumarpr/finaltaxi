@@ -51,10 +51,7 @@ export default function Designations() {
       const params = { page, limit }
       if (search) params.search = search
 
-      const [desig, deps] = await Promise.all([
-        listDesignations(params),
-        listDepartments({ limit: 100 }),
-      ])
+      const desig = await listDesignations(params)
 
       setRows(Array.isArray(desig.data) ? desig.data : [])
       setPagination({
@@ -62,7 +59,12 @@ export default function Designations() {
         pages: Math.max(1, desig.pagination?.pages ?? 1),
         limit: desig.pagination?.limit ?? limit,
       })
-      setDepartments(Array.isArray(deps.data) ? deps.data : [])
+      try {
+        const deps = await listDepartments({ limit: 100 })
+        setDepartments(Array.isArray(deps.data) ? deps.data : [])
+      } catch {
+        setDepartments([])
+      }
 
       // If current page is past last page (e.g. after delete), snap back
       const pages = Math.max(1, desig.pagination?.pages ?? 1)
@@ -192,7 +194,9 @@ export default function Designations() {
             description={
               search
                 ? `No designations found for “${search}”.`
-                : 'Create designations under a department.'
+                : can('designations.create')
+                  ? 'Create designations under a department.'
+                  : 'No designations to show.'
             }
           />
         ) : (

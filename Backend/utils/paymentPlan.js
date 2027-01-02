@@ -2,8 +2,43 @@ const {
     PAYMENT_MODES,
     COLLECTION_TYPES,
 } = require("../models/Booking");
+const Customer = require("../models/Customer");
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const phoneDigits = (phone) => String(phone || "").replace(/\D/g, "").slice(-10);
+
+/** Verified / B2B may pay company or driver. Everyone else is treated as Normal. */
+const resolveCustomerTypeByPhone = async (phone) => {
+    const digits = phoneDigits(phone);
+    if (digits.length !== 10) return "UNVERIFIED";
+    const customer = await Customer.findOne({
+        $or: [{ phone: digits }, { altPhone: digits }],
+    })
+        .select("customerType")
+        .lean();
+    return String(customer?.customerType || "UNVERIFIED").toUpperCase();
+};
+
+const isCreateLeadPaymentFlag = (value) =>
+    value === true || value === "true" || value === "1" || value === 1;
+
+const assertCreateLeadPaymentMode = (customerType, paymentMode) => {
+    const mode = String(paymentMode || "").toUpperCase();
+    if (mode !== "COMPANY" && mode !== "DRIVER") {
+        const err = new Error("Create lead payment must be Company or Driver");
+        err.status = 400;
+        throw err;
+    }
+    const type = String(customerType || "UNVERIFIED").toUpperCase();
+    const companyAllowed = type === "VERIFIED" || type === "B2B";
+    if (!companyAllowed && mode !== "DRIVER") {
+        const err = new Error("Normal customers can pay only to Driver");
+        err.status = 400;
+        throw err;
+    }
+    return mode;
+};
 
 const computePaymentPlan = (totalAmount, body = {}) => {
     const total = round2(totalAmount);
@@ -97,4 +132,10 @@ const computePaymentPlan = (totalAmount, body = {}) => {
     return plan;
 };
 
-module.exports = { round2, computePaymentPlan };
+module.exports = {
+    round2,
+    computePaymentPlan,
+    resolveCustomerTypeByPhone,
+    assertCreateLeadPaymentMode,
+    isCreateLeadPaymentFlag,
+};

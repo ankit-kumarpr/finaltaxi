@@ -13,7 +13,9 @@ import FormField from '../../components/ui/FormField'
 import { useToast } from '../../context/ToastContext'
 import { useListQuery } from '../../hooks/useListQuery'
 import { listAllQuotations, QUOTATION_STATUSES } from '../../api/quotations'
-import { formatCurrency, formatDate, formatTravelRange } from '../../utils/format'
+import { formatCurrency, formatDate } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
+import TableLocations from '../../components/ui/TableLocations'
 
 export default function QuotationsList() {
   const { addToast } = useToast()
@@ -216,13 +218,20 @@ export default function QuotationsList() {
                         <BookingRefHint value={r.lead?.bookingReference} />
                       </td>
                       <td className="px-4 py-3 text-[12px]">
-                        {formatTravelRange(r.travelDate, r.travelEndDate)}
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.pickupTime || r.lead?.travelTime}
+                        />
                         <TripExtrasHint lead={r.lead} />
                       </td>
                       <td className="px-4 py-3 text-[12px] max-w-[160px]">
-                        <p className="truncate" title={`${r.pickupAddress || ''} → ${r.dropAddress || ''}`}>
-                          {r.pickupAddress || '—'} → {r.dropAddress || '—'}
-                        </p>
+                        <TableLocations
+                          pickup={r.pickupAddress}
+                          drop={r.dropAddress}
+                          layout="combined"
+                          className="text-[12px]"
+                        />
                         <StoppagesHint items={r.lead?.stoppages} />
                         <ZoneHint value={r.lead?.zoneName} />
                         {r.vehicleType ? (

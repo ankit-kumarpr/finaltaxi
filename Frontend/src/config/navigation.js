@@ -5,6 +5,7 @@ import {
   Store, Tags, Layers, ListTree, User, CheckCircle2, MapPinned,
   Globe, Newspaper, Package,
 } from 'lucide-react'
+import { filterNavigation, hasPermission } from '../auth/permissions'
 
 /**
  * Sidebar + route ACL source of truth.
@@ -18,7 +19,7 @@ export const NAVIGATION = [
   {
     label: 'Leads',
     icon: CalendarDays,
-    permissions: ['leads.view', 'leads.feedback', 'feedback_types.view'],
+    permissions: ['leads.view', 'leads.create', 'leads.inquiry', 'leads.feedback', 'feedback_types.view'],
     children: [
       { to: '/leads', label: 'All Leads', icon: CalendarDays, permissions: ['leads.view'] },
       {
@@ -31,13 +32,13 @@ export const NAVIGATION = [
         to: '/bookings/quotation-sent',
         label: 'Inquiry',
         icon: FileText,
-        permissions: ['leads.view'],
+        permissions: ['leads.inquiry'],
       },
       {
         to: '/feedback',
         label: 'Feedback',
         icon: MessageSquare,
-        permissions: ['leads.view', 'leads.feedback'],
+        permissions: ['leads.feedback'],
       },
       {
         to: '/feedback-types',
@@ -50,25 +51,25 @@ export const NAVIGATION = [
   {
     label: 'Booking',
     icon: CalendarDays,
-    permissions: ['leads.view'],
+    permissions: ['leads.unassigned', 'leads.assigned', 'leads.completed'],
     children: [
       {
         to: '/bookings/unassigned',
         label: 'Unassigned',
         icon: CalendarDays,
-        permissions: ['leads.view'],
+        permissions: ['leads.unassigned'],
       },
       {
         to: '/bookings/assigned',
         label: 'Assigned',
         icon: CalendarDays,
-        permissions: ['leads.view'],
+        permissions: ['leads.assigned'],
       },
       {
         to: '/bookings/completed',
         label: 'Completed',
         icon: CheckCircle2,
-        permissions: ['leads.view'],
+        permissions: ['leads.completed'],
       },
     ],
   },
@@ -113,7 +114,7 @@ export const NAVIGATION = [
         to: '/quotations',
         label: 'Quotations',
         icon: FileText,
-        permissions: ['leads.view', 'leads.quotations'],
+        permissions: ['leads.quotations'],
       },
       {
         to: '/invoices',
@@ -125,38 +126,38 @@ export const NAVIGATION = [
         to: '/payments',
         label: 'Payments',
         icon: CreditCard,
-        permissions: ['leads.payments', 'leads.view'],
+        permissions: ['leads.payments'],
       },
     ],
   },
   {
     label: 'Accounts',
     icon: CreditCard,
-    permissions: ['accounts.view', 'leads.payments', 'leads.view'],
+    permissions: ['accounts.view', 'leads.payments'],
     children: [
       {
         to: '/accounts/payment-details',
         label: 'Payment details',
         icon: CreditCard,
-        permissions: ['accounts.view', 'leads.payments', 'leads.view'],
+        permissions: ['accounts.view'],
       },
       {
         to: '/accounts/complete-report',
         label: 'Complete report',
         icon: CreditCard,
-        permissions: ['accounts.view', 'leads.payments', 'leads.view'],
+        permissions: ['accounts.view'],
       },
       {
         to: '/accounts/add-payment',
         label: 'Add payment',
         icon: CreditCard,
-        permissions: ['accounts.view', 'leads.payments'],
+        permissions: ['leads.payments'],
       },
       {
         to: '/accounts/driver-payments',
         label: 'Driver payments',
         icon: CreditCard,
-        permissions: ['accounts.view', 'leads.payments', 'leads.view'],
+        permissions: ['accounts.view'],
       },
     ],
   },
@@ -205,4 +206,19 @@ export function getRouteAccess(pathname) {
     .sort((a, b) => b.to.length - a.to.length)
 
   return sorted[0] || { to: pathname, always: true }
+}
+
+/**
+ * First page this employee is allowed to open.
+ * Dashboard wins when they have dashboard.view; otherwise the first work module.
+ */
+export function getHomePath(user) {
+  if (!user) return '/login'
+  if (user.isSuperAdmin || hasPermission(user, 'dashboard.view')) return '/'
+
+  const leaves = flattenNavItems(filterNavigation(NAVIGATION, user))
+  const work = leaves.find(
+    (item) => item.to && item.to !== '/' && item.always !== true
+  )
+  return work?.to || '/profile'
 }

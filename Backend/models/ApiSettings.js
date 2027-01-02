@@ -26,6 +26,9 @@ const apiSettingsSchema = new odm.Schema(
             driverDetailsTemplateId: { type: String, default: "6b2ce424b0d1c85f8b0ac792", trim: true },
             customerDetailsTemplateId: { type: String, default: "6b2ce500709c61264e02c384", trim: true },
             bookingCancellationTemplateId: { type: String, default: "6b2cd05c86244d30dd0ffdc2", trim: true },
+            quotationTemplateId: { type: String, default: "", trim: true },
+            invoiceTemplateId: { type: String, default: "", trim: true },
+            paymentTemplateId: { type: String, default: "", trim: true },
         },
         /** WhatsApp Cloud API — token encrypted at rest */
         whatsapp: {
@@ -38,6 +41,8 @@ const apiSettingsSchema = new odm.Schema(
             bookingCancelledTemplate: { type: String, default: "booking_cancelled", trim: true },
             tripCancelledTemplate: { type: String, default: "trip_cancelled", trim: true },
             tripCompletedTemplate: { type: String, default: "trip_completed", trim: true },
+            invoiceTemplate: { type: String, default: "", trim: true },
+            paymentTemplate: { type: String, default: "", trim: true },
         },
         /** RegCheck India — username for CheckIndia vehicle lookup */
         regCheck: {

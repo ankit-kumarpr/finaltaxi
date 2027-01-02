@@ -45,13 +45,23 @@ export function AuthProvider({ children }) {
           }
           return
         }
-        const me = await getMeApi()
+        let me
+        try {
+          me = await getMeApi()
+        } catch (err) {
+          if (err?.status === 401 || err?.code === 'SESSION_EXPIRED') throw err
+          await new Promise((resolve) => setTimeout(resolve, 400))
+          me = await getMeApi()
+        }
         if (!cancelled) {
           applySession(me)
           setAuthError(null)
         }
-      } catch {
-        if (!cancelled) clearSession()
+      } catch (err) {
+        if (!cancelled) {
+          if (err?.status === 401 || err?.code === 'SESSION_EXPIRED') clearSession()
+          else setAuthError(err?.message || 'Could not restore session')
+        }
       } finally {
         if (!cancelled) setBootstrapping(false)
       }
@@ -63,9 +73,9 @@ export function AuthProvider({ children }) {
   }, [applySession, clearSession])
 
   const login = useCallback(
-    async (email, password) => {
+    async (identifier, password) => {
       setAuthError(null)
-      const { user: nextUser } = await loginApi(email, password)
+      const { user: nextUser } = await loginApi(identifier, password)
       applySession(nextUser)
       return nextUser
     },

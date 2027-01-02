@@ -24,6 +24,8 @@ const getWhatsAppConfig = async () => {
             bookingCancelled: wa.bookingCancelledTemplate || DEFAULT_TEMPLATES.bookingCancelled,
             tripCancelled: wa.tripCancelledTemplate || DEFAULT_TEMPLATES.tripCancelled,
             tripCompleted: wa.tripCompletedTemplate || DEFAULT_TEMPLATES.tripCompleted,
+            invoice: wa.invoiceTemplate || "",
+            payment: wa.paymentTemplate || "",
         },
     };
 };

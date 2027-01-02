@@ -42,8 +42,8 @@ const TIME_12H = /^(0?[1-9]|1[0-2]):([0-5]\d)\s?(AM|PM)$/i
 export default function FollowUpDueAlert() {
   const { can, isAuthenticated } = useAuth()
   const { addToast } = useToast()
-  const allowed = isAuthenticated && (can('leads.view') || can('leads.followups'))
-  const canUpdate = can('leads.followups') || can('leads.edit')
+  const allowed = isAuthenticated && can('leads.followups')
+  const canUpdate = can('leads.followups')
 
   const [items, setItems] = useState([])
   const [acked, setAcked] = useState(readAcked)

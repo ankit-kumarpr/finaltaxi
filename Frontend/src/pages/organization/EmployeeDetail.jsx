@@ -12,6 +12,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { getStaff, deleteStaff, setStaffPermissions } from '../../api/staff'
 import { getPermissionCatalog } from '../../api/permissions'
+import { overridesFromSelection } from '../../auth/permissions'
 import { listZonesForEmployee } from '../../api/zones'
 
 export default function EmployeeDetail() {
@@ -26,6 +27,7 @@ export default function EmployeeDetail() {
   const [permGroups, setPermGroups] = useState([])
   const [grantKeys, setGrantKeys] = useState([])
   const [denyKeys, setDenyKeys] = useState([])
+  const [selectedPerms, setSelectedPerms] = useState([])
   const [permSaving, setPermSaving] = useState(false)
   const [permLoading, setPermLoading] = useState(false)
   const [zones, setZones] = useState([])
@@ -42,6 +44,7 @@ export default function EmployeeDetail() {
           setEmployee(data)
           setGrantKeys([...(data?.effective?.grant || data?.permissionOverrides?.grant || [])])
           setDenyKeys([...(data?.effective?.deny || data?.permissionOverrides?.deny || [])])
+          setSelectedPerms([...(data?.permissions || [])])
         }
       } catch (err) {
         if (!cancelled) {
@@ -96,10 +99,13 @@ export default function EmployeeDetail() {
   const saveEmployeePermissions = async () => {
     setPermSaving(true)
     try {
-      const json = await setStaffPermissions(id, { grant: grantKeys, deny: denyKeys })
+      const base = employee.effective?.base || employee.designation?.permissions || []
+      const next = overridesFromSelection(base, selectedPerms)
+      const json = await setStaffPermissions(id, next)
       setEmployee(json.data || employee)
-      setGrantKeys([...(json.data?.effective?.grant || grantKeys)])
-      setDenyKeys([...(json.data?.effective?.deny || denyKeys)])
+      setGrantKeys([...(json.data?.effective?.grant || next.grant)])
+      setDenyKeys([...(json.data?.effective?.deny || next.deny)])
+      setSelectedPerms([...(json.data?.permissions || selectedPerms)])
       addToast('Employee permissions saved', 'success')
     } catch (err) {
       addToast(err.message || 'Failed to save permissions', 'error')
@@ -142,7 +148,7 @@ export default function EmployeeDetail() {
     <div>
       <PageHeader
         title={employee.name}
-        subtitle={employee.email}
+        subtitle={employee.username ? `@${employee.username} · ${employee.email}` : employee.email}
         actions={
           <div className="flex flex-wrap gap-2">
             <button type="button" className="btn btn-secondary" onClick={() => navigate('/employees')}>
@@ -190,6 +196,9 @@ export default function EmployeeDetail() {
           <div className="space-y-2.5 text-[12px]">
             <p className="flex items-center gap-2 text-text-secondary">
               <Mail size={13} className="shrink-0" /> {employee.email}
+            </p>
+            <p className="flex items-center gap-2 text-text-secondary">
+              Username: {employee.username || '—'}
             </p>
             <p className="flex items-center gap-2 text-text-secondary">
               <Phone size={13} className="shrink-0" /> {employee.phone || '—'}
@@ -278,10 +287,10 @@ export default function EmployeeDetail() {
               <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
                 <div>
                   <h3 className="text-[14px] font-semibold text-text flex items-center gap-2">
-                    <Shield size={15} className="text-primary" /> Permission overrides
+                    <Shield size={15} className="text-primary" /> Permissions
                   </h3>
                   <p className="text-[12px] text-text-secondary mt-1">
-                    Inherit from designation, or Grant / Deny for this employee only.
+                    Tick only the options this employee should see and use.
                   </p>
                 </div>
                 <button
@@ -290,22 +299,17 @@ export default function EmployeeDetail() {
                   disabled={permSaving || permLoading}
                   onClick={saveEmployeePermissions}
                 >
-                  {permSaving ? 'Saving…' : 'Save overrides'}
+                  {permSaving ? 'Saving…' : 'Save permissions'}
                 </button>
               </div>
               {permLoading ? (
                 <p className="text-[13px] text-text-secondary py-4">Loading catalog…</p>
               ) : (
                 <PermissionMatrix
-                  mode="override"
+                  mode="effective"
                   groups={permGroups}
-                  baseKeys={employee.effective?.base || employee.designation?.permissions || []}
-                  grantKeys={grantKeys}
-                  denyKeys={denyKeys}
-                  onChangeOverrides={({ grant, deny }) => {
-                    setGrantKeys(grant)
-                    setDenyKeys(deny)
-                  }}
+                  selectedKeys={selectedPerms}
+                  onChangeSelected={setSelectedPerms}
                   disabled={permSaving}
                 />
               )}

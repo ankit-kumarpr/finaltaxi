@@ -9,6 +9,7 @@ const {
     syncBookingPayments,
 } = require("./bookingWorkflow.controller");
 const { voidByPayment } = require("../services/ledger.service");
+const { applyLeadIdZoneFilter } = require("../utils/zoneAccess");
 
 const escapeRegex = (str) => String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -244,6 +245,8 @@ const listAllPayments = async (req, res, next) => {
             ? String(sort)
             : "paymentDate";
         const sortDir = String(order).toLowerCase() === "asc" ? 1 : -1;
+
+        await applyLeadIdZoneFilter(req, filter, "lead");
 
         const [total, rows] = await Promise.all([
             PaymentRecord.countDocuments(filter),

@@ -9,6 +9,7 @@ const Quotation = require("../models/Quotation");
 const Booking = require("../models/Booking");
 const { LEAD_SOURCES, LEAD_STATUSES } = require("../models/Lead");
 const { getZoneIdsForEmployee, canViewAllLeads } = require("./zoneAccess");
+const { applyLeadKindFilter } = require("./leadKind");
 
 const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const digitsOnly = (v, max = 15) => String(v || "").replace(/\D/g, "").slice(0, max);
@@ -43,6 +44,69 @@ const applyZoneVisibilityFilter = async (req, filter) => {
     return filter;
 };
 
+const OPEN_FOLLOW_UP_STATUSES = ["PENDING", "RESCHEDULED", "MISSED"];
+
+const startOfLocalDay = (value = new Date()) => {
+    const d = new Date(value);
+    d.setHours(0, 0, 0, 0);
+    return d;
+};
+
+const endOfLocalDay = (value = new Date()) => {
+    const d = new Date(value);
+    d.setHours(23, 59, 59, 999);
+    return d;
+};
+
+const intersectFilterLeadIds = (filter, ids) => {
+    const list = (ids || []).filter(Boolean);
+    if (filter._id && Array.isArray(filter._id.$in)) {
+        const allow = new Set(filter._id.$in.map((id) => String(id)));
+        filter._id = { $in: list.filter((id) => allow.has(String(id))) };
+        return;
+    }
+    if (filter._id && !filter._id.$in) {
+        const one = String(filter._id);
+        filter._id = { $in: list.filter((id) => String(id) === one) };
+        return;
+    }
+    filter._id = { $in: list };
+};
+
+const openFollowUpLeadIds = async () =>
+    LeadFollowUp.find({
+        isDeleted: false,
+        status: { $in: OPEN_FOLLOW_UP_STATUSES },
+    }).distinct("lead");
+
+const applyFollowUpDueFilter = async (filter, followUpDue) => {
+    const due = String(followUpDue || "")
+        .trim()
+        .toLowerCase();
+    if (due !== "today" && due !== "overdue") return;
+    const followUpDate =
+        due === "today"
+            ? { $gte: startOfLocalDay(), $lte: endOfLocalDay() }
+            : { $lt: startOfLocalDay() };
+    const ids = await LeadFollowUp.find({
+        isDeleted: false,
+        status: { $in: OPEN_FOLLOW_UP_STATUSES },
+        followUpDate,
+    }).distinct("lead");
+    intersectFilterLeadIds(filter, ids);
+};
+
+/** Follow Up card: status FOLLOW_UP, plus any lead that still has an open follow-up. */
+const expandFollowUpStatusFilter = async (filter) => {
+    if (filter.status !== "FOLLOW_UP") return;
+    const ids = await openFollowUpLeadIds();
+    delete filter.status;
+    filter.$and = [
+        ...(filter.$and || []),
+        { $or: [{ status: "FOLLOW_UP" }, { _id: { $in: ids } }] },
+    ];
+};
+
 /**
  * @param {import('express').Request} req
  * @returns {Promise<{ filter: object, sortField: string, sortDir: number }>}
@@ -69,6 +133,8 @@ const buildLeadListFilter = async (req) => {
         paymentStatus,
         quotationStatus,
         followUpStatus,
+        followUpDue,
+        leadKind,
         sort = "createdAt",
         order = "desc",
     } = req.query || {};
@@ -185,8 +251,10 @@ const buildLeadListFilter = async (req) => {
             status: String(followUpStatus).toUpperCase(),
             isDeleted: false,
         }).distinct("lead");
-        filter._id = { $in: leadIds };
+        intersectFilterLeadIds(filter, leadIds);
     }
+    await applyFollowUpDueFilter(filter, followUpDue);
+    await expandFollowUpStatusFilter(filter);
     if (paymentStatus) {
         const leadIds = await Booking.find({
             paymentStatus: String(paymentStatus).toUpperCase(),
@@ -197,6 +265,7 @@ const buildLeadListFilter = async (req) => {
         const rx = { $regex: escapeRegex(String(vehicleType)), $options: "i" };
         filter.$or = [...(filter.$or || []), { "finalTrip.vehicleType": rx }];
     }
+    applyLeadKindFilter(filter, leadKind);
 
     await applyZoneVisibilityFilter(req, filter);
 
@@ -249,4 +318,10 @@ const buildLeadListFilter = async (req) => {
     return { filter, sortField, sortDir };
 };
 
-module.exports = { buildLeadListFilter };
+module.exports = {
+    buildLeadListFilter,
+    OPEN_FOLLOW_UP_STATUSES,
+    applyFollowUpDueFilter,
+    expandFollowUpStatusFilter,
+    openFollowUpLeadIds,
+};

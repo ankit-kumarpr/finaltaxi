@@ -17,15 +17,23 @@ const { buildQuotationMessages } = require("../utils/quotationMessages");
 const { TRIP_EXTRAS_FIELDS, pickTripExtras } = require("../utils/tripExtras");
 const { calcTotalDays, resolveTravelEndDate } = require("../utils/travelDates");
 const {
+    applyLeadChargeFields,
+    publicChargeFields,
+    resolveInclusion,
+} = require("../utils/chargeInclusion");
+const {
     applyOtherChargesFromBody,
     pickOtherChargeItems,
     sumOtherChargeItems,
 } = require("../utils/otherCharges");
 const { sendMailWithAttachment, getSmtpConfig } = require("../utils/mailer");
 const { getWhatsAppConfig } = require("../utils/whatsapp");
+const { applyLeadIdZoneFilter } = require("../utils/zoneAccess");
 const { queueQuotationEnquiryWhatsApp } = require("../utils/quotationWhatsApp");
+const { sendQuotationSms } = require("../utils/bookingSms");
 const { uploadFile, isCloudinaryConfigured } = require("../config/cloudinary");
 const { notifyAdmins } = require("../services/notification.service");
+const { getLeadPaymentSnapshot, isLeadConfirmed } = require("../utils/leadPaymentSnapshot");
 
 const findLeadByCode = async (code) => {
     const ref = String(code || "").trim();
@@ -35,8 +43,11 @@ const findLeadByCode = async (code) => {
 
 const syncLeadExtrasFromQuote = async (lead, quote) => {
     if (!lead || !quote) return;
-    if (quote.tollCharges != null) lead.tollCharges = Number(quote.tollCharges) || 0;
-    if (quote.parkingCharges != null) lead.parkingCharges = Number(quote.parkingCharges) || 0;
+    const charges = publicChargeFields(quote);
+    lead.tollCharges = charges.tollCharges;
+    lead.parkingCharges = charges.parkingCharges;
+    lead.tollInclusion = charges.tollInclusion;
+    lead.parkingInclusion = charges.parkingInclusion;
     lead.otherCharges = Number(quote.otherCharges) || 0;
     lead.otherChargeItems = pickOtherChargeItems(quote);
     await lead.save();
@@ -67,6 +78,7 @@ const toPublic = (doc) => {
         };
     }
     obj.otherChargeItems = pickOtherChargeItems(obj);
+    Object.assign(obj, publicChargeFields(obj));
     return obj;
 };
 
@@ -182,12 +194,16 @@ const parseQuotationBody = async (body, lead, { partial = false, existing = null
     const hasBreakdownInput =
         body.tollCharges != null ||
         body.parkingCharges != null ||
+        body.tollInclusion != null ||
+        body.parkingInclusion != null ||
         body.otherCharges != null ||
         body.otherChargeItems != null ||
         (!partial &&
             !existing &&
             ((Number(lead?.tollCharges) || 0) > 0 ||
                 (Number(lead?.parkingCharges) || 0) > 0 ||
+                Boolean(lead?.tollInclusion) ||
+                Boolean(lead?.parkingInclusion) ||
                 (Number(lead?.otherCharges) || 0) > 0 ||
                 (Array.isArray(lead?.otherChargeItems) && lead.otherChargeItems.length > 0)));
 
@@ -205,14 +221,45 @@ const parseQuotationBody = async (body, lead, { partial = false, existing = null
               ? moneyField("otherCharges")
               : existing?.otherCharges ?? 0;
 
-    const totals = calcQuotationTotals({
-        baseFare: body.baseFare != null ? body.baseFare : existing?.baseFare ?? 0,
-        gstPercent: body.gstPercent != null ? body.gstPercent : existing?.gstPercent ?? 0,
-        discount: body.discount != null ? body.discount : existing?.discount ?? 0,
+    const chargeSource = {
         tollCharges: hasBreakdownInput ? moneyField("tollCharges") : existing?.tollCharges ?? 0,
         parkingCharges: hasBreakdownInput
             ? moneyField("parkingCharges")
             : existing?.parkingCharges ?? 0,
+        tollInclusion:
+            body.tollInclusion != null
+                ? body.tollInclusion
+                : existing?.tollInclusion ?? lead?.tollInclusion,
+        parkingInclusion:
+            body.parkingInclusion != null
+                ? body.parkingInclusion
+                : existing?.parkingInclusion ?? lead?.parkingInclusion,
+    };
+    applyLeadChargeFields(chargeSource, body, {
+        tollCharges: chargeSource.tollCharges,
+        parkingCharges: chargeSource.parkingCharges,
+        tollInclusion: chargeSource.tollInclusion,
+        parkingInclusion: chargeSource.parkingInclusion,
+    });
+    chargeSource.tollInclusion = resolveInclusion(
+        chargeSource.tollInclusion,
+        chargeSource.tollCharges
+    );
+    chargeSource.parkingInclusion = resolveInclusion(
+        chargeSource.parkingInclusion,
+        chargeSource.parkingCharges
+    );
+    if (chargeSource.tollInclusion === "INCLUSIVE") chargeSource.tollCharges = 0;
+    if (chargeSource.parkingInclusion === "INCLUSIVE") chargeSource.parkingCharges = 0;
+
+    const totals = calcQuotationTotals({
+        baseFare: body.baseFare != null ? body.baseFare : existing?.baseFare ?? 0,
+        gstPercent: body.gstPercent != null ? body.gstPercent : existing?.gstPercent ?? 0,
+        discount: body.discount != null ? body.discount : existing?.discount ?? 0,
+        tollCharges: chargeSource.tollCharges,
+        parkingCharges: chargeSource.parkingCharges,
+        tollInclusion: chargeSource.tollInclusion,
+        parkingInclusion: chargeSource.parkingInclusion,
         otherCharges: otherChargesValue,
         additionalCharges:
             body.additionalCharges != null
@@ -233,10 +280,16 @@ const parseQuotationBody = async (body, lead, { partial = false, existing = null
         body.additionalCharges != null ||
         body.tollCharges != null ||
         body.parkingCharges != null ||
+        body.tollInclusion != null ||
+        body.parkingInclusion != null ||
         body.otherCharges != null ||
         body.otherChargeItems != null
     ) {
         Object.assign(out, totals);
+        out.tollCharges = chargeSource.tollCharges;
+        out.parkingCharges = chargeSource.parkingCharges;
+        out.tollInclusion = chargeSource.tollInclusion;
+        out.parkingInclusion = chargeSource.parkingInclusion;
         out.otherChargeItems = otherItems;
         out.otherCharges = totals.otherCharges;
     }
@@ -311,7 +364,7 @@ const listQuotations = async (req, res, next) => {
             ];
         }
 
-        const [total, rows] = await Promise.all([
+        const [total, rows, payment] = await Promise.all([
             Quotation.countDocuments(filter),
             Quotation.find(filter)
                 .populate("tripType", "name")
@@ -319,11 +372,21 @@ const listQuotations = async (req, res, next) => {
                 .sort({ revisionNumber: -1, createdAt: -1 })
                 .skip(skip)
                 .limit(limitNum),
+            getLeadPaymentSnapshot(lead),
         ]);
 
         res.status(200).json({
             success: true,
-            data: rows.map(mapQuotationRow),
+            data: rows.map((doc) => {
+                const row = mapQuotationRow(doc);
+                if (payment) {
+                    row.amountPaid = payment.amountPaid;
+                    row.amountPending = payment.amountPending;
+                    row.paymentStatus = payment.paymentStatus;
+                    row.paymentTotal = payment.totalAmount;
+                }
+                return row;
+            }),
             pagination: {
                 total,
                 page: pageNum,
@@ -399,6 +462,8 @@ const listAllQuotations = async (req, res, next) => {
             ? String(sort)
             : "createdAt";
         const sortDir = String(order).toLowerCase() === "asc" ? 1 : -1;
+
+        await applyLeadIdZoneFilter(req, filter, "lead");
 
         const [total, rows] = await Promise.all([
             Quotation.countDocuments(filter),
@@ -640,6 +705,8 @@ const duplicateQuotation = async (req, res, next) => {
             discount: src.discount,
             tollCharges: src.tollCharges || 0,
             parkingCharges: src.parkingCharges || 0,
+            tollInclusion: resolveInclusion(src.tollInclusion, src.tollCharges),
+            parkingInclusion: resolveInclusion(src.parkingInclusion, src.parkingCharges),
             otherCharges: src.otherCharges || 0,
             otherChargeItems: pickOtherChargeItems(src),
             additionalCharges: src.additionalCharges,
@@ -697,8 +764,12 @@ const ensurePdf = async (quotation, { force = false } = {}) => {
     const stale = cached.fingerprint
         ? cached.fingerprint !== companyFingerprint(company)
         : Boolean(company.fromZone || company.bankFromZone);
+    const leadDoc = quotation.lead
+        ? await Lead.findById(quotation.lead._id || quotation.lead).select("status booking").lean()
+        : null;
+    const bookedPdf = isLeadConfirmed(leadDoc);
 
-    if (!force && !stale && quotationCloudUrl(quotation)) {
+    if (!force && !stale && !bookedPdf && quotationCloudUrl(quotation)) {
         // Normalize: prefer https URL as primary url
         const remote = quotationCloudUrl(quotation);
         if (quotation.pdf?.url !== remote || !quotation.pdf?.cloudUrl) {
@@ -847,8 +918,11 @@ const acceptQuotation = async (req, res, next) => {
         lead.customerApprovedAt = new Date();
         lead.customerApprovedBy = req.user?._id || null;
         lead.acceptedQuotation = doc._id;
-        lead.tollCharges = Number(doc.tollCharges) || 0;
-        lead.parkingCharges = Number(doc.parkingCharges) || 0;
+        const acceptedCharges = publicChargeFields(doc);
+        lead.tollCharges = acceptedCharges.tollCharges;
+        lead.parkingCharges = acceptedCharges.parkingCharges;
+        lead.tollInclusion = acceptedCharges.tollInclusion;
+        lead.parkingInclusion = acceptedCharges.parkingInclusion;
         lead.otherCharges = Number(doc.otherCharges) || 0;
         lead.otherChargeItems = pickOtherChargeItems(doc);
 
@@ -1165,12 +1239,8 @@ const sendQuotation = async (req, res, next) => {
                             comm.failureReason = queued.reason || "WhatsApp was not queued";
                         }
                     } else {
-                        const shareUrl = `https://wa.me/91${phone}?text=${encodeURIComponent(msg)}`;
-                        comm.shareUrl = shareUrl;
-                        comm.status = "SENT";
-                        comm.providerMessageId = "manual_wa_link";
-                        comm.sentAt = new Date();
-                        anySuccess = true;
+                        comm.status = "FAILED";
+                        comm.failureReason = "WhatsApp is not configured";
                     }
                 }
             } else if (channel === "SMS") {
@@ -1185,19 +1255,24 @@ const sendQuotation = async (req, res, next) => {
                 if (!phone || phone.length !== 10) {
                     comm.status = "FAILED";
                     comm.failureReason = "Valid 10-digit mobile required for SMS";
-                } else if (!process.env.SMS_API_KEY && !process.env.SMS_PROVIDER_URL) {
-                    comm.status = "FAILED";
-                    comm.failureReason =
-                        "SMS provider is not configured. Set SMS_API_KEY / SMS_PROVIDER_URL or share the link manually.";
-                    comm.shareUrl = absPdf;
                 } else {
-                    // Placeholder for real SMS provider — do not fake success without API
                     try {
-                        // Intentionally minimal: without a known provider integration, fail clearly
-                        comm.status = "FAILED";
-                        comm.failureReason =
-                            "SMS provider credentials present but integration adapter is not connected. Share link manually.";
-                        comm.shareUrl = absPdf;
+                        const queued = await sendQuotationSms(doc, {
+                            leadId: lead._id,
+                            userId: req.user?._id,
+                            mobile: phone,
+                        });
+                        if (queued.queued) {
+                            comm.status = "SENT";
+                            comm.providerMessageId = queued.jobId || "queued";
+                            comm.message = "Quotation SMS queued";
+                            comm.sentAt = new Date();
+                            anySuccess = true;
+                        } else {
+                            comm.status = "FAILED";
+                            comm.failureReason = queued.reason || "Quotation SMS was not queued";
+                            comm.shareUrl = absPdf;
+                        }
                     } catch (e) {
                         comm.status = "FAILED";
                         comm.failureReason = e.message || "SMS failed";

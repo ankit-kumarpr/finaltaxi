@@ -7,6 +7,7 @@ const { formatInr } = require("./leadWorkflow");
 const { pickOtherChargeItems } = require("./otherCharges");
 const { formatAddress } = require("./quotationPdf");
 const { formatTravelDateRange } = require("./travelDates");
+const { resolveVehicleTypeName } = require("./vehicleTypeName");
 
 const fetchBuffer = (url, redirectsLeft = 3) =>
     new Promise((resolve) => {
@@ -124,7 +125,7 @@ const plain = (doc) => {
 
 const money = (n) => {
     if (n == null || n === "") return "—";
-    if (typeof n === "string" && /inclusive/i.test(n)) return n;
+    if (typeof n === "string" && /inclusive|exclusive/i.test(n)) return n;
     const num = Number(n);
     if (!Number.isFinite(num)) return String(n);
     return num.toLocaleString("en-IN", {
@@ -138,6 +139,7 @@ const money = (n) => {
  */
 const buildInvoicePdf = async (invoice, company = {}) => {
     const inv = plain(invoice);
+    inv.vehicleType = await resolveVehicleTypeName(inv.vehicleType);
     const trip = await loadTripExtras(inv.lead);
     const addr = formatAddress(company?.registeredAddress || {});
     const bank = company?.bankDetails || {};
@@ -175,7 +177,15 @@ const buildInvoicePdf = async (invoice, company = {}) => {
     const parseFeeAmount = (v) => {
         if (v == null || v === "") return 0;
         const s = String(v).trim().toLowerCase();
-        if (!s || s === "inclusive" || s === "—" || s === "-" || s === "na" || s === "n/a") {
+        if (
+            !s ||
+            s === "inclusive" ||
+            s === "exclusive" ||
+            s === "—" ||
+            s === "-" ||
+            s === "na" ||
+            s === "n/a"
+        ) {
             return 0;
         }
         const n = Number(String(v).replace(/[^\d.]/g, ""));
@@ -233,7 +243,7 @@ const buildInvoicePdf = async (invoice, company = {}) => {
             ? inv.parkingFee
             : parkingAmt > 0
               ? String(parkingAmt)
-              : "—";
+              : "Inclusive";
 
     const paymentLabel = (() => {
         if (amountDue <= 0.001 && amountPaid > 0) {
@@ -440,10 +450,14 @@ const buildInvoicePdf = async (invoice, company = {}) => {
 
     const fareRows = [
         { label: "Journey Fare", value: money(journeyFare), bold: false },
-        { label: "Toll Plaza", value: String(tollPlaza), bold: false },
+        {
+            label: "Toll Plaza",
+            value: tollPlaza === "—" || tollPlaza === "" ? "Inclusive" : money(tollPlaza),
+            bold: false,
+        },
         {
             label: "Parking Fee",
-            value: parkingFee === "—" || parkingFee === "" ? "—" : money(parkingFee),
+            value: parkingFee === "—" || parkingFee === "" ? "Inclusive" : money(parkingFee),
             bold: false,
         },
         { label: "Night Charges", value: money(nightCharges), bold: false },
@@ -483,6 +497,29 @@ const buildInvoicePdf = async (invoice, company = {}) => {
         },
         { label: "Received Payment", value: money(amountPaid), bold: false },
         { label: "Balance Amount", value: money(amountDue), bold: false },
+        ...((inv.paymentSnapshot || []).length
+            ? [
+                  {
+                      label: "Transactions",
+                      value: (inv.paymentSnapshot || [])
+                          .map((p) => p.transactionReference || p.paymentMethod || "")
+                          .filter(Boolean)
+                          .join(", ") || "—",
+                      note: (inv.paymentSnapshot || [])
+                          .map((p) =>
+                              [
+                                  money(p.amount),
+                                  p.paymentMethod || "",
+                                  p.transactionReference ? `Txn ${p.transactionReference}` : "",
+                              ]
+                                  .filter(Boolean)
+                                  .join(" · ")
+                          )
+                          .join(" | "),
+                      bold: false,
+                  },
+              ]
+            : []),
         {
             label: "Total Payable",
             value: money(grandTotal),

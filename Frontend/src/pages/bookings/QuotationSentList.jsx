@@ -11,6 +11,7 @@ import Pagination from '../../components/ui/Pagination'
 import Modal from '../../components/ui/Modal'
 import FormField from '../../components/ui/FormField'
 import ConfirmationDialog from '../../components/ui/ConfirmationDialog'
+import TableLocations from '../../components/ui/TableLocations'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { useListQuery } from '../../hooks/useListQuery'
@@ -28,9 +29,12 @@ import {
 } from '../../api/leads'
 import PaymentQrPanel from '../../components/ui/PaymentQrPanel'
 import CustomerTypeBadge, { customerTypeLabel } from '../../components/ui/CustomerTypeBadge'
-import { calcTotalDays, formatCurrency, formatDate, formatTravelRange } from '../../utils/format'
+import { calcTotalDays, formatCurrency } from '../../utils/format'
+import BookingDateTime from '../../components/ui/BookingDateTime'
 
 const PAYMENT_METHODS = ['RAZORPAY', 'UPI', 'BANK_TRANSFER', 'CASH', 'CARD', 'OTHER']
+const INQUIRY_STATUS_CSV = 'QUOTATION_SENT,QUOTATION_ACCEPTED,UNASSIGNED'
+const BOOKED_STATUSES = ['UNASSIGNED', 'ASSIGNED', 'TRIP_STARTED', 'COMPLETED']
 
 const defaultPayConfig = () => ({
   paymentMode: 'COMPANY',
@@ -57,7 +61,7 @@ export default function QuotationSentList() {
     hasActiveFilters,
   } = useListQuery({
     defaultLimit: 10,
-    filterKeys: ['travelDateFrom', 'travelDateTo'],
+    filterKeys: ['travelDateFrom', 'travelDateTo', 'leadKind'],
   })
 
   const [rows, setRows] = useState([])
@@ -77,8 +81,8 @@ export default function QuotationSentList() {
   })
   const [acceptConfirm, setAcceptConfirm] = useState(null)
 
-  const canAccept = can('leads.bookings_confirm') || can('leads.quotations') || can('leads.edit')
-  const canConfirm = can('leads.bookings_confirm') || can('leads.edit')
+  const canAccept = can('leads.quotations_accept')
+  const canConfirm = can('leads.bookings_confirm')
 
   const bookingAmount = useMemo(() => {
     if (!confirmTarget) return 0
@@ -105,10 +109,11 @@ export default function QuotationSentList() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const params = { page, limit, status: 'QUOTATION_SENT,QUOTATION_ACCEPTED' }
+      const params = { page, limit, status: INQUIRY_STATUS_CSV }
       if (search) params.search = search
       if (filters.travelDateFrom) params.travelDateFrom = filters.travelDateFrom
       if (filters.travelDateTo) params.travelDateTo = filters.travelDateTo
+      if (filters.leadKind) params.leadKind = filters.leadKind
       const json = await listLeads(params)
       setRows(Array.isArray(json.data) ? json.data : [])
       setPagination({
@@ -124,7 +129,7 @@ export default function QuotationSentList() {
     } finally {
       setLoading(false)
     }
-  }, [page, search, limit, filters.travelDateFrom, filters.travelDateTo, setPage, addToast])
+  }, [page, search, limit, filters.travelDateFrom, filters.travelDateTo, filters.leadKind, setPage, addToast])
 
   useEffect(() => {
     load()
@@ -335,6 +340,17 @@ export default function QuotationSentList() {
             onChange={(e) => setFilter('travelDateTo', e.target.value)}
           />
         </FormField>
+        <FormField label="Type" className="!mb-0 w-[150px]">
+          <select
+            className="form-input"
+            value={filters.leadKind || ''}
+            onChange={(e) => setFilter('leadKind', e.target.value)}
+          >
+            <option value="">All</option>
+            <option value="INQUIRY">Inquiry</option>
+            <option value="CONFIRM">Confirm</option>
+          </select>
+        </FormField>
         {hasActiveFilters ? (
           <button type="button" className="btn btn-secondary" onClick={clearFilters}>
             Clear
@@ -347,8 +363,8 @@ export default function QuotationSentList() {
           <div className="p-10 text-center text-[13px] text-text-secondary">Loading…</div>
         ) : rows.length === 0 ? (
           <EmptyState
-            title="No quotation-sent leads"
-            description="When a quotation is emailed/sent, the lead appears here for accept & confirm."
+            title="No inquiry leads"
+            description="Inquiry and Confirm leads appear here. Paid and partially paid bookings stay visible."
           />
         ) : (
           <div className="overflow-hidden">
@@ -360,7 +376,8 @@ export default function QuotationSentList() {
                   <th className="px-2 py-2 font-medium w-[16%]">Customer</th>
                   <th className="px-2 py-2 font-medium w-[12%]">Travel</th>
                   <th className="px-2 py-2 font-medium w-[18%]">Route</th>
-                  <th className="px-2 py-2 font-medium w-[12%]">Quote</th>
+                  <th className="px-2 py-2 font-medium w-[10%]">Quote</th>
+                  <th className="px-2 py-2 font-medium w-[9%]">Pay</th>
                   <th className="px-2 py-2 font-medium w-[10%]">Status</th>
                   <th className="px-1 py-2 font-medium w-[18%]" />
                 </tr>
@@ -380,6 +397,7 @@ export default function QuotationSentList() {
                       r.acceptedQuotation?.id ||
                       r.customerApproved
                   )
+                  const booked = BOOKED_STATUSES.includes(r.status)
                   const quoteAmt =
                     r.acceptedQuotation?.grandTotal ?? r.quotationAmount ?? null
 
@@ -411,6 +429,9 @@ export default function QuotationSentList() {
                           {r.name}
                         </p>
                         <p className="text-[10px] text-text-secondary truncate">{r.phone || '—'}</p>
+                        <p className="text-[10px] text-text-secondary">
+                          {r.leadKind === 'CONFIRM' ? 'Confirm' : 'Inquiry'}
+                        </p>
                         <CustomerTypeBadge
                           type={customerTypeValue || 'UNVERIFIED'}
                           label={typeLabel}
@@ -424,31 +445,51 @@ export default function QuotationSentList() {
                         />
                       </td>
                       <td className="px-2 py-2 text-[11px] whitespace-nowrap">
-                        <p title={formatTravelRange(r.travelDate, r.travelEndDate)}>
-                          {formatTravelRange(r.travelDate, r.travelEndDate)}
-                        </p>
-                        {r.travelTime ? (
-                          <p className="text-[10px] text-text-secondary">{r.travelTime}</p>
-                        ) : null}
+                        <BookingDateTime
+                          date={r.travelDate}
+                          endDate={r.travelEndDate}
+                          time={r.travelTime}
+                        />
                         <TripExtrasHint lead={r} />
                       </td>
                       <td className="px-2 py-2 text-[11px] min-w-0">
-                        <p className="truncate" title={r.pickupLocation}>
-                          {r.pickupLocation || '—'}
-                        </p>
+                        <TableLocations pickup={r.pickupLocation} drop={r.dropLocation} />
                         <StoppagesHint items={r.stoppages} />
-                        <p className="truncate text-text-secondary" title={r.dropLocation}>
-                          → {r.dropLocation || '—'}
-                        </p>
                         <ZoneHint value={r.zone?.name} />
                       </td>
                       <td className="px-2 py-2 text-[11px] min-w-0">
                         <p className="font-medium">
                           {quoteAmt != null ? formatCurrency(quoteAmt) : '—'}
                         </p>
-                        <p className="text-[10px] text-text-secondary">
-                          {accepted ? 'Accepted' : r.quotationStatus || 'Sent'}
-                        </p>
+                        {booked ? (
+                          <p className="text-[10px] text-text-secondary">
+                            Paid {formatCurrency(r.amountPaid ?? r.booking?.totalReceived ?? 0)}
+                            {' · '}
+                            Pending{' '}
+                            {formatCurrency(
+                              r.amountPending ??
+                                Math.max(
+                                  0,
+                                  (Number(r.booking?.totalAmount) || Number(quoteAmt) || 0) -
+                                    (Number(r.amountPaid ?? r.booking?.totalReceived) || 0)
+                                )
+                            )}
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-text-secondary">
+                            {accepted ? 'Accepted' : r.quotationStatus || 'Sent'}
+                          </p>
+                        )}
+                      </td>
+                      <td className="px-2 py-2 overflow-hidden align-middle">
+                        {r.paymentStatus ? (
+                          <StatusBadge
+                            status={r.paymentStatus}
+                            className="!max-w-full !px-1.5 !text-[10px]"
+                          />
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="px-2 py-2 overflow-hidden align-middle">
                         <StatusBadge
@@ -458,7 +499,7 @@ export default function QuotationSentList() {
                       </td>
                       <td className="px-1 py-2">
                         <div className="flex items-center gap-1 justify-end flex-wrap">
-                          {!accepted && canAccept ? (
+                          {!accepted && !booked && canAccept ? (
                             <button
                               type="button"
                               className="btn btn-secondary btn-sm"
@@ -468,7 +509,7 @@ export default function QuotationSentList() {
                               <CheckCircle2 size={13} /> Accept
                             </button>
                           ) : null}
-                          {canConfirm ? (
+                          {canConfirm && !booked ? (
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
@@ -484,7 +525,7 @@ export default function QuotationSentList() {
                                 key: 'accept',
                                 label: 'Accept quotation',
                                 icon: CheckCircle2,
-                                hidden: accepted || !canAccept,
+                                hidden: accepted || booked || !canAccept,
                                 onClick: () => setAcceptConfirm(r),
                               },
                               {
@@ -492,7 +533,7 @@ export default function QuotationSentList() {
                                 label: 'Confirm booking',
                                 icon: CreditCard,
                                 tone: 'primary',
-                                hidden: !canConfirm,
+                                hidden: !canConfirm || booked,
                                 onClick: () => openConfirmModal(r),
                               },
                               {
@@ -578,9 +619,17 @@ export default function QuotationSentList() {
           <p className="text-[12px] text-text-secondary">
             {confirmTarget?.name}
             {confirmTarget?.phone ? ` · ${confirmTarget.phone}` : ''}
-            {confirmTarget?.travelDate
-              ? ` · ${formatTravelRange(confirmTarget.travelDate, confirmTarget.travelEndDate)}`
-              : ''}
+            {confirmTarget?.travelDate ? (
+              <>
+                {' · '}
+                <BookingDateTime
+                  date={confirmTarget.travelDate}
+                  endDate={confirmTarget.travelEndDate}
+                  time={confirmTarget.travelTime}
+                  className="align-middle"
+                />
+              </>
+            ) : null}
             {' · '}
             Total {formatCurrency(bookingAmount)}
           </p>

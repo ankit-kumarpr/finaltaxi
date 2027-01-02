@@ -85,6 +85,8 @@ const leadSchema = new odm.Schema(
         gstPercent: { type: Number, default: null, min: 0 },
         tollCharges: { type: Number, default: null, min: 0 },
         parkingCharges: { type: Number, default: null, min: 0 },
+        tollInclusion: { type: String, default: null, trim: true, uppercase: true },
+        parkingInclusion: { type: String, default: null, trim: true, uppercase: true },
         otherCharges: { type: Number, default: null, min: 0 },
         otherChargeItems: {
             type: [
@@ -116,6 +118,12 @@ const leadSchema = new odm.Schema(
             required: true,
         },
         remark: { type: String, default: "", trim: true },
+        /** Create-time type: INQUIRY = enquiry only, CONFIRM = interested / payment */
+        leadKind: {
+            type: String,
+            enum: ["INQUIRY", "CONFIRM"],
+            default: "INQUIRY",
+        },
         status: {
             type: String,
             enum: [...LEAD_STATUSES, ...LEGACY_LEAD_STATUSES],
@@ -234,6 +242,7 @@ leadSchema.index({ travelDate: 1 });
 leadSchema.index({ assignedTo: 1 });
 leadSchema.index({ zone: 1 });
 leadSchema.index({ createdAt: -1 });
+leadSchema.index({ leadKind: 1 });
 
 leadSchema.pre("validate", function () {
     if (!this.code) this.code = makeLeadCode();

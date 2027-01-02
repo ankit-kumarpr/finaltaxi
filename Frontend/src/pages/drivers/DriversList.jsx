@@ -76,7 +76,7 @@ export default function DriversList() {
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [exportBusy, setExportBusy] = useState('')
 
-  const canConvert = can('drivers.convert') || can('vendors.create')
+  const canConvert = can('drivers.convert')
 
   const buildFilterParams = useCallback(() => {
     const params = {}

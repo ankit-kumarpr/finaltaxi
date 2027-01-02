@@ -11,6 +11,7 @@ const { resolvePermissionsForUser } = require("../utils/resolvePermissions");
 const { removeLocalFile } = require("../config/upload");
 const { uploadFile, destroyByUrl, isCloudinaryConfigured } = require("../config/cloudinary");
 const { allocateUniqueId } = require("../utils/idSeries");
+const { validateUsername } = require("../utils/username");
 const {
     MAX_EXPORT_ROWS,
     sendExcel,
@@ -47,6 +48,7 @@ const buildStaffFilter = (query) => {
         filter.$or = [
             { name: re },
             { email: re },
+            { username: re },
             { phone: re },
             { "address.city": re },
             { "address.locality": re },
@@ -218,6 +220,7 @@ const createStaff = async (req, res, next) => {
         const body = req.body || {};
         const name = String(body.name || "").trim();
         const email = String(body.email || "").toLowerCase().trim();
+        const usernameCheck = validateUsername(body.username);
         const phone = String(body.phone || "").replace(/\D/g, "").slice(0, 10);
         const password = String(body.password || "");
         const address = parseJsonField(body.address, body.address || {});
@@ -231,6 +234,10 @@ const createStaff = async (req, res, next) => {
                 message: "name, email, phone, password are required",
             });
         }
+        if (!usernameCheck.ok) {
+            return res.status(400).json({ success: false, message: usernameCheck.message });
+        }
+        const username = usernameCheck.username;
         {
             const { validatePasswordStrength } = require("../utils/passwordPolicy");
             const strength = validatePasswordStrength(password);
@@ -277,21 +284,32 @@ const createStaff = async (req, res, next) => {
         }
 
         const exists = await User.findOne({
-            $or: [{ email }, { phone }],
+            $or: [{ email }, { phone }, { username }],
         });
         if (exists) {
-            return res.status(409).json({ success: false, message: "Email or phone already exists" });
+            return res.status(409).json({
+                success: false,
+                message: "Email, username or phone already exists",
+            });
         }
 
         const documents = await buildDocsFromUpload(req);
-        const grant = sanitizePermissionList(parseJsonField(body.grant, body.grant || []));
-        const deny = sanitizePermissionList(parseJsonField(body.deny, body.deny || []));
+        const { userHasPermission } = require("../utils/resolvePermissions");
+        const canSetPerms =
+            req.user?.isSuperAdmin || userHasPermission(req.user?.permissions, "staff.permissions");
+        const grant = canSetPerms
+            ? sanitizePermissionList(parseJsonField(body.grant, body.grant || []))
+            : [];
+        const deny = canSetPerms
+            ? sanitizePermissionList(parseJsonField(body.deny, body.deny || []))
+            : [];
         const uniqueId = await allocateUniqueId("employee");
 
         const user = await User.create({
             name,
             uniqueId,
             email,
+            username,
             phone,
             password,
             address: {
@@ -364,6 +382,23 @@ const updateStaff = async (req, res, next) => {
             user.phone = phone;
         }
         if (body.password) user.password = String(body.password);
+        if (body.username != null && String(body.username).trim() !== "") {
+            const usernameCheck = validateUsername(body.username);
+            if (!usernameCheck.ok) {
+                return res.status(400).json({ success: false, message: usernameCheck.message });
+            }
+            const usernameTaken = await User.findOne({
+                username: usernameCheck.username,
+                _id: { $ne: user._id },
+            }).select("_id");
+            if (usernameTaken) {
+                return res.status(409).json({
+                    success: false,
+                    message: "Username already exists",
+                });
+            }
+            user.username = usernameCheck.username;
+        }
 
         const address = parseJsonField(body.address, null);
         if (address) {
@@ -433,6 +468,31 @@ const updateStaff = async (req, res, next) => {
             message: "Employee updated",
             data: publicStaff(populated, resolved),
         });
+    } catch (error) {
+        next(error);
+    }
+};
+
+const changeStaffStatus = async (req, res, next) => {
+    try {
+        if (!odm.Types.ObjectId.isValid(req.params.id)) {
+            return res.status(400).json({ success: false, message: "Invalid user ID" });
+        }
+        const user = await User.findById(req.params.id);
+        if (!user) return res.status(404).json({ success: false, message: "Employee not found" });
+        if (user.isSuperAdmin && !req.user.isSuperAdmin) {
+            return res.status(403).json({ success: false, message: "Cannot change status of a super admin" });
+        }
+        const status = String(req.body?.status || "").toUpperCase();
+        if (!["ACTIVE", "INACTIVE", "BLOCKED"].includes(status)) {
+            return res.status(400).json({ success: false, message: "Invalid status" });
+        }
+        if (String(user._id) === String(req.user._id) && status !== "ACTIVE") {
+            return res.status(400).json({ success: false, message: "Cannot deactivate yourself" });
+        }
+        user.status = status;
+        await user.save();
+        res.status(200).json({ success: true, message: "Employee status updated", data: { status: user.status } });
     } catch (error) {
         next(error);
     }
@@ -520,6 +580,7 @@ const staffExportRows = (rows) =>
         "Unique ID": u.uniqueId || "",
         Name: u.name || "",
         Email: u.email || "",
+        Username: u.username || "",
         Phone: u.phone || "",
         Department: u.department?.name || "",
         Designation: u.designation?.name || "",
@@ -583,6 +644,7 @@ module.exports = {
     getStaffById,
     createStaff,
     updateStaff,
+    changeStaffStatus,
     deleteStaff,
     setStaffPermissions,
     exportStaffExcel,

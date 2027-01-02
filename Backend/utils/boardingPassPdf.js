@@ -8,6 +8,11 @@ const { getLeadCompany, loadPdfImage } = require("./leadCompany");
 const { formatInr } = require("./leadWorkflow");
 const { loadTripExtras, routeWithStops } = require("./tripExtras");
 const { resolveTravelEndDate } = require("./travelDates");
+const { resolveVehicleTypeName } = require("./vehicleTypeName");
+const { getLeadPaymentSnapshot } = require("./leadPaymentSnapshot");
+const { chargeDocumentLabel } = require("./chargeInclusion");
+const Lead = require("../models/Lead");
+const PaymentRecord = require("../models/PaymentRecord");
 
 const NAVY = "#1e3a5f";
 const LIGHT_BLUE = "#e8f0fe";
@@ -115,7 +120,7 @@ const paymentMethodLabel = (mode) => {
     return "Pay To Company";
 };
 
-const chargeLabel = (amount) => (Number(amount) > 0 ? formatInr(amount) : "Exclusive");
+const chargeLabel = (mode, amount) => chargeDocumentLabel(mode, amount, formatInr);
 
 const orNa = (value) => {
     const text = String(value ?? "").trim();
@@ -236,6 +241,35 @@ const buildBoardingPassPdf = async (booking, company, extras = {}) => {
     const passengers = trip.passengers != null ? String(trip.passengers) : "—";
     const luggage = trip.luggage != null ? String(trip.luggage) : "—";
     const baseFare = quotation.baseFare != null ? quotation.baseFare : b.totalAmount;
+    const vehicleTypeName = await resolveVehicleTypeName(
+        b.vehicleType || quotation.vehicleType,
+        quotation.vehicleType || ""
+    );
+    const leadDoc = b.lead
+        ? await Lead.findById(b.lead._id || b.lead)
+              .select(
+                  "status booking paymentConfig tollCharges parkingCharges tollInclusion parkingInclusion"
+              )
+              .lean()
+        : null;
+    const payment = leadDoc ? await getLeadPaymentSnapshot({ ...leadDoc, booking: b }) : null;
+    const paidAmount = payment?.amountPaid ?? Number(b.totalReceived) ?? 0;
+    const pendingAmount =
+        payment?.amountPending ??
+        Math.max(0, (Number(b.totalAmount) || 0) - (Number(paidAmount) || 0));
+    const txnRows = extras.payments || [];
+    const txnLabel = txnRows.length
+        ? txnRows
+              .map((p) => {
+                  const bits = [
+                      formatInr(p.amount),
+                      p.paymentMethod || "",
+                      p.transactionReference ? `Txn ${p.transactionReference}` : "",
+                  ].filter(Boolean);
+                  return bits.join(" · ");
+              })
+              .join(" | ")
+        : "—";
 
     const rows = [
         ["Client Name", `${b.customerName || "—"} | ${b.customerPhone || "—"}`, false],
@@ -246,12 +280,29 @@ const buildBoardingPassPdf = async (booking, company, extras = {}) => {
         ["Travel Type", b.travelType || quotation.travelType || "—", false],
         ["Total Days", String(b.totalDays || 1), false],
         ["Passenger / Luggage", `${passengers} / ${luggage}`, false],
-        ["Vehicle Type", b.vehicleType || quotation.vehicleType || "—", false],
+        ["Vehicle Type", vehicleTypeName || "—", false],
         ["Base Fare", formatInr(baseFare), false],
-        ["Advance Received", formatInr(b.totalReceived), true],
+        ["Total Amount", formatInr(payment?.totalAmount || b.totalAmount), true],
+        ["Amount Paid", formatInr(paidAmount), true],
+        ["Pending", formatInr(pendingAmount), true],
         ["Payment Method", paymentMethodLabel(b.paymentMode), true],
-        ["Toll Plaza", chargeLabel(quotation.tollCharges), true],
-        ["Parking Fee", chargeLabel(quotation.parkingCharges), true],
+        ["Transaction", txnLabel, true],
+        [
+            "Toll Plaza",
+            chargeLabel(
+                leadDoc?.tollInclusion ?? quotation.tollInclusion,
+                leadDoc?.tollCharges ?? quotation.tollCharges
+            ),
+            true,
+        ],
+        [
+            "Parking Fee",
+            chargeLabel(
+                leadDoc?.parkingInclusion ?? quotation.parkingInclusion,
+                leadDoc?.parkingCharges ?? quotation.parkingCharges
+            ),
+            true,
+        ],
         ["Special Note", orNa(b.specialNotes), true],
         ["Referral ID", orNa(trip.bookingReference), true],
     ];
@@ -261,13 +312,14 @@ const buildBoardingPassPdf = async (booking, company, extras = {}) => {
     y += 14;
 
     const labelW = 128;
-    const rowH = 16;
-    const tableH = rows.length * rowH;
+    const rowHeights = rows.map(([, value]) => (String(value || "").length > 58 ? 28 : 16));
+    const tableH = rowHeights.reduce((sum, h) => sum + h, 0);
     ensureSpace(tableH + 28);
     doc.rect(left, y, pageWidth, tableH).strokeColor(BORDER).lineWidth(0.6).stroke();
 
+    let rowY = y;
     rows.forEach(([label, value, highlight], index) => {
-        const rowY = y + index * rowH;
+        const rowH = rowHeights[index];
         if (highlight) doc.rect(left, rowY, pageWidth, rowH).fill(HIGHLIGHT);
         doc.rect(left, rowY, pageWidth, rowH).strokeColor(BORDER).lineWidth(0.4).stroke();
         doc
@@ -280,10 +332,10 @@ const buildBoardingPassPdf = async (booking, company, extras = {}) => {
         doc.font("Helvetica").fillColor("#1a1a1a");
         doc.text(String(value || "—"), left + labelW + 6, rowY + 4, {
             width: pageWidth - labelW - 12,
-            height: 11,
+            height: rowH - 6,
             ellipsis: true,
-            lineBreak: false,
         });
+        rowY += rowH;
     });
     y += tableH + 8;
 
@@ -377,12 +429,20 @@ const buildBoardingPassForBooking = async (bookingOrId) => {
         err.status = 404;
         throw err;
     }
-    const [company, trip, quotation] = await Promise.all([
+    const [company, trip, quotation, payments] = await Promise.all([
         getLeadCompany(booking.lead),
         loadTripExtras(booking.lead),
         booking.quotation ? Quotation.findById(booking.quotation).lean() : null,
+        PaymentRecord.find({ lead: booking.lead, isVoid: false })
+            .select("amount paymentMethod transactionReference paymentDate paidTo")
+            .sort({ paymentDate: 1, createdAt: 1 })
+            .lean(),
     ]);
-    const buffer = await buildBoardingPassPdf(booking, company, { trip, quotation: quotation || {} });
+    const buffer = await buildBoardingPassPdf(booking, company, {
+        trip,
+        quotation: quotation || {},
+        payments: payments || [],
+    });
     return {
         buffer,
         filename: `${booking.uniqueId || booking.code || "boarding-pass"}.pdf`,

@@ -88,6 +88,8 @@ const quotationSchema = new odm.Schema(
         /** Breakdown (from lead); additionalCharges = sum for totals/compat */
         tollCharges: { type: Number, default: 0, min: 0 },
         parkingCharges: { type: Number, default: 0, min: 0 },
+        tollInclusion: { type: String, default: null, trim: true, uppercase: true },
+        parkingInclusion: { type: String, default: null, trim: true, uppercase: true },
         otherCharges: { type: Number, default: 0, min: 0 },
         otherChargeItems: {
             type: [

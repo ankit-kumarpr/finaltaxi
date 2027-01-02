@@ -30,6 +30,9 @@ const getMsg91Config = async () => {
             customerDetails: msg91.customerDetailsTemplateId || DEFAULT_TEMPLATES.customerDetails,
             bookingCancellation:
                 msg91.bookingCancellationTemplateId || DEFAULT_TEMPLATES.bookingCancellation,
+            quotation: msg91.quotationTemplateId || "",
+            invoice: msg91.invoiceTemplateId || "",
+            payment: msg91.paymentTemplateId || "",
         },
     };
 };

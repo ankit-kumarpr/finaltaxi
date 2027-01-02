@@ -8,8 +8,66 @@ const Customer = require("../models/Customer");
 const Vendor = require("../models/Vendor");
 const { LEAD_STATUSES } = require("../models/Lead");
 const cache = require("../db/cache");
+const { userHasPermission } = require("../utils/resolvePermissions");
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const canAny = (user, keys) => {
+    if (user?.isSuperAdmin) return true;
+    return userHasPermission(user?.permissions, keys);
+};
+
+/** Widget access for the signed-in employee. Super admin gets every section. */
+const dashboardAccess = (user) => ({
+    leads: canAny(user, "leads.view"),
+    followups: canAny(user, "leads.followups"),
+    money: canAny(user, ["leads.payments", "accounts.view"]),
+    customers: canAny(user, "customers.view"),
+    vendors: canAny(user, "vendors.view"),
+    drivers: canAny(user, "drivers.view"),
+    vehicles: canAny(user, "vehicles.view"),
+});
+
+const clonePayload = (payload) => JSON.parse(JSON.stringify(payload));
+
+/** Hide dashboard sections the employee is not allowed to see. */
+const scopeDashboardPayload = (payload, user) => {
+    const scoped = clonePayload(payload);
+    const access = dashboardAccess(user);
+    const data = scoped.data || {};
+    const summary = { ...(data.summary || {}) };
+
+    if (!access.leads) {
+        summary.leadsTotal = null;
+        summary.leadsActive = null;
+        summary.leadsInPeriod = null;
+        data.leadStatus = {};
+        data.recentLeads = [];
+        data.upcomingTravel = [];
+    }
+    if (!access.followups) {
+        summary.todayFollowUps = null;
+        summary.overdueFollowUps = null;
+    }
+    if (!access.money) {
+        summary.collectedTotal = null;
+        summary.companyCollected = null;
+        summary.driverCollected = null;
+        summary.paymentCount = null;
+        summary.outstandingAmount = null;
+        summary.outstandingCount = null;
+        data.dailyCollections = [];
+        data.byMethod = [];
+        data.recentPayments = [];
+    }
+    if (!access.customers) summary.customersActive = null;
+    if (!access.vendors) summary.vendorsActive = null;
+    if (!access.drivers) summary.driversActive = null;
+    if (!access.vehicles) summary.vehiclesActive = null;
+
+    scoped.data = { ...data, access, summary };
+    return scoped;
+};
 
 const rangeFromPreset = (preset) => {
     const now = new Date();
@@ -43,7 +101,7 @@ const getDashboard = async (req, res, next) => {
         const cacheKey = `dashboard:${preset}`;
         const cached = cache.get(cacheKey);
         if (cached) {
-            return res.status(200).json(cached);
+            return res.status(200).json(scopeDashboardPayload(cached, req.user));
         }
         const todayStart = new Date();
         todayStart.setHours(0, 0, 0, 0);
@@ -268,7 +326,7 @@ const getDashboard = async (req, res, next) => {
             },
         };
         cache.set(cacheKey, payload, 8000);
-        res.status(200).json(payload);
+        res.status(200).json(scopeDashboardPayload(payload, req.user));
     } catch (error) {
         next(error);
     }
